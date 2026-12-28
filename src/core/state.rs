@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use super::actionbar::{self, Coordinates, Gauge, SpellCast};
 use super::sidebar::{Sidebar, TrackedQuest};
-use super::tab_list::{Character, TabList};
+use super::tab_list::{Character, CharacterClass, TabList};
+use super::trackers::{LootrunState, RaidState};
 use super::wynn_detect::{is_wynncraft, normalize_host};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -37,6 +38,8 @@ pub struct Session {
     pub quest: Option<TrackedQuest>,
     pub territory: Option<String>,
     pub event: Option<String>,
+    pub lootrun: Option<LootrunState>,
+    pub raid: Option<RaidState>,
     tab_world: Option<String>,
     sidebar_world: Option<String>,
 }
@@ -85,6 +88,7 @@ pub struct HudView {
     pub mana: Option<Bar>,
     pub spell: Option<String>,
     pub badge: Option<String>,
+    pub tracker: Option<String>,
 }
 
 impl HudView {
@@ -94,6 +98,7 @@ impl HudView {
             fraction: gauge.fraction(),
         };
         let quest = session.quest.as_ref().map(|quest| quest.name.as_str());
+        let tracker = format_tracker(session.lootrun.as_ref(), session.raid.as_ref());
         Self {
             health: session.health.map(bar),
             mana: session.mana.map(bar),
@@ -103,6 +108,7 @@ impl HudView {
                 (Some(one), None) | (None, Some(one)) => Some(one.to_owned()),
                 (None, None) => None,
             },
+            tracker,
         }
     }
 
@@ -147,6 +153,24 @@ impl WynnState {
 
     pub fn hud_enabled(&self) -> bool {
         self.hud_enabled
+    }
+
+    pub fn set_hud_enabled(&mut self, on: bool) {
+        self.hud_enabled = on;
+        self.refresh_hud();
+    }
+
+    pub fn character_class(&self) -> Option<CharacterClass> {
+        self.session.character.as_ref().and_then(|c| c.class)
+    }
+
+    pub fn update_trackers(&mut self, lootrun: Option<LootrunState>, raid: Option<RaidState>) {
+        if !self.on_wynncraft() {
+            return;
+        }
+        self.session.lootrun = lootrun;
+        self.session.raid = raid;
+        self.refresh_hud();
     }
 
     /// What the HUD shows now; None when it shows nothing.
@@ -272,6 +296,38 @@ impl WynnState {
             self.hud = (!view.is_empty()).then(|| Arc::new(view));
         }
     }
+}
+
+fn format_tracker(lootrun: Option<&LootrunState>, raid: Option<&RaidState>) -> Option<String> {
+    if let Some(lr) = lootrun.filter(|lr| lr.active) {
+        let mut parts = vec![format!(
+            "Lootrun {}/{}",
+            lr.challenges_done, lr.challenges_total
+        )];
+        if lr.pulls > 0 {
+            parts.push(format!("{} pulls", lr.pulls));
+        }
+        if let Some(secs) = lr.time_remaining_secs {
+            parts.push(format!("{}:{:02}", secs / 60, secs % 60));
+        }
+        return Some(parts.join(" | "));
+    }
+    if let Some(raid) = raid {
+        let mut parts = Vec::new();
+        if !raid.name.is_empty() {
+            parts.push(raid.name.clone());
+        } else {
+            parts.push("Raid".to_owned());
+        }
+        if let Some(room) = &raid.room {
+            parts.push(room.clone());
+        }
+        if let Some(secs) = raid.time_remaining_secs {
+            parts.push(format!("{}:{:02}", secs / 60, secs % 60));
+        }
+        return Some(parts.join(" | "));
+    }
+    None
 }
 
 fn describe(character: &Character) -> Option<String> {

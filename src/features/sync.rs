@@ -3,7 +3,7 @@
 use mod_api::ClientHost;
 
 use crate::core::state::{Connection, WynnState};
-use crate::core::{sidebar, tab_list};
+use crate::core::{sidebar, tab_list, trackers};
 
 // The host copies what it answers, so what changes slowly is read less often.
 const CONNECTION_TICKS: u64 = 10;
@@ -31,6 +31,10 @@ pub fn sync(host: &dyn ClientHost, state: &mut WynnState, tick: u64) {
             .map(|sidebar| sidebar.lines.iter().map(|line| line.name.plain()).collect())
             .unwrap_or_default();
         state.update_sidebar(sidebar::parse(&lines));
+        state.update_trackers(
+            trackers::parse_lootrun_sidebar(&lines),
+            trackers::parse_raid_sidebar(&lines),
+        );
     }
     if joined || tick.is_multiple_of(TAB_LIST_TICKS) {
         let parsed = session.client_tab_list().map(|list| {

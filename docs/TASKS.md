@@ -27,58 +27,54 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 
 ---
 
-## Phase 2 — Items, Tooltips, Conteneurs & Macros de sorts
+## Phase 2 — Items, Tooltips, Conteneurs & Macros de sorts ✅ (Socle implémenté)
 
-- [ ] **P2-1 — Persistance de configuration (`wynntils_horizon.toml`)**
-  - Sauvegarder/charger les réglages HUD (activé, position, échelle), préférences d'overlays et slots verrouillés.
-  - Décider si on reste sans dépendance externe (parseur TOML minimal) ou si on ajoute `serde`/`toml` via `horizon-launcher native-lock .`.
-- [ ] **P2-2 — Parseur de lore d'items Wynncraft (`src/core/items/`)**
-  - Modéliser `WynnItem` (Gear, Weapon, Accessory, Ingredient, Powder, Tome, Charm, Crafted, Unidentified).
-  - Parser rareté, niveau requis, classe requise, stats identifiées, poudres, durabilité/uses, rerolls (`[3]`).
-  - Couvrir par une batterie de tests unitaires sur de vraies captures d'items.
-- [ ] **P2-3 — Client API Wynncraft v3 & cache local (`src/models/api_cache.rs`)**
-  - Télécharger en tâche de fond `/v3/item/database` (et gérer le cache disque + TTL/ETag).
-  - Calculer les pourcentages de roll par stat (`(val - min) / (max - min)`) et le score global d'un item identifié.
-- [ ] **P2-4 — Enrichissement des tooltips (`item_tooltip`)**
-  - Injecter le `%` global sur le nom de l'item, les `%` et bornes `[min - max]` sur chaque ligne d'identification, avec code couleur par qualité (Mythic/Perfect/Good/Poor).
-- [ ] **P2-5 — Surlignage de rareté & badges dans les conteneurs**
-  - Utiliser `screen_render_background` / `item_icon_draw` pour dessiner le halo/fond coloré par rareté sur chaque slot (inventaire, banque, coffres, Trade Market) + petits badges (tier de poudre, non-identifié).
-- [ ] **P2-6 — Verrouillage de slots (Item Lock)**
-  - Raccourci pour verrouiller/déverrouiller un slot d'inventaire ; empêcher le drop et les clics destructifs sur un slot verrouillé (`container_click`, `key_mapping_pre`).
-- [ ] **P2-7 — Recherche dans les conteneurs (Banque / Coffres)**
-  - Ajouter un champ/filtre de recherche dans les écrans conteneurs (`screen_widgets`, `screen_char_typed_pre`) mettant en évidence les slots correspondants (nom, rareté, stat).
-- [ ] **P2-8 — Macros de sorts (`src/features/spell_cast.rs`)**
-  - Raccourcis pour les 4 sorts, gestion de la séquence inversée Archer (`L-R-L` vs `R-L-R`), exécution via `ClientHost::click_mapping` avec file cadencée par ticks.
-- [ ] **P2-9 — Masquage optionnel du HUD vanilla (`gui_layer_pre`)**
-  - Option pour masquer les barres vanilla (vie, faim, XP) sur Wynncraft quand le HUD Wynntils est actif.
+- [x] **P2-1 — Persistance de configuration (`wynntils_horizon.toml`)**
+  - Parseur/sérialiseur TOML pur Rust sans dépendance externe (`src/core/config.rs`) + stockage disque (`src/features/config_store.rs` dans `$XDG_CONFIG_HOME/wynntils_horizon/wynntils_horizon.toml`).
+- [x] **P2-2 — Parseur de lore d'items Wynncraft (`src/core/items.rs`)**
+  - Modélise `WynnItem`, `Rarity`, `ItemKind` (Weapon, Armour, Accessory, Ingredient, Powder, Tome, Charm, Crafted, EmeraldPouch, Unidentified), stats identifiées, poudres, rerolls, formats classique et moderne (glyphes).
+- [x] **P2-3 — Client API Wynncraft v3 & cache local (`src/core/json.rs`, `src/core/rolls.rs`, `src/features/api_sync.rs`)**
+  - Téléchargement asynchrone via `ClientHost::http_get_with_limit` (`[native] http = true`) + cache disque 24h (`items_cache.json`), validé sur la base live (6 813 items), calcul des % de roll et étoiles.
+- [x] **P2-4 — Enrichissement des tooltips (`src/features/tooltips.rs` / `item_tooltip`)**
+  - Injecte le `%` global sur le nom et `[min..max] (XX.X%)` + étoiles colorées par qualité sur chaque ligne de stat.
+- [x] **P2-5 — Surlignage de rareté & badges dans les conteneurs (`src/features/containers.rs` / `item_icon_draw`)**
+  - Halo/bordure par rareté + badges (non-identifié `?`, tier poudre/pouch, slot verrouillé).
+- [x] **P2-6 — Verrouillage de slots (Item Lock)**
+  - Commande `/wynn lock` persistée en config + blocage du drop via `key_mapping_pre` (`key.drop`).
+- [x] **P2-7 — Recherche dans les conteneurs (`src/core/search.rs`, `src/features/containers.rs`)**
+  - Commandes `/wynn search <query>` (supporte `@mythic`, `rarity:...`, texte libre) et `/wynn search clear` avec surbrillance/assombrissement des slots.
+- [x] **P2-8 — Macros de sorts (`src/core/spell_cast.rs`, `src/features/spell_cast.rs`)**
+  - Raccourcis Pavé numérique 1-4 / F6-F9 (compatibles AZERTY & QWERTY), séquence inversée Archer, file cadencée par ticks via `ClientHost::click_mapping`, `/wynn spells on|off`.
+- [x] **P2-9 — Masquage optionnel du HUD vanilla (`gui_layer_pre`)**
+  - Commande `/wynn hud vanilla on|off` masquant vie, faim, armure et XP vanilla sur Wynncraft quand le HUD Wynntils est actif.
 
 ---
 
 ## Phase 3 — Monde 3D, Waypoints, Minimap & Carte interactive
 
-- [ ] **P3-1 — Modèle de Waypoints & POI (`src/models/waypoints.rs`)**
-  - Waypoints personnalisés (persistés en config), waypoint de quête suivie, waypoint de mort, commandes `/wynn wp add|remove|list`.
-- [ ] **P3-2 — Rendu 3D des waypoints & beacons (`render_level_stage`)**
-  - Utiliser `WorldDrawContext` (beacons, texte 3D avec distance, lignes) avec gestion `WorldDepth`.
-- [ ] **P3-3 — Intégration Minimap Horizon (`minimap_markers`)**
-  - Exposer les waypoints et POI proches au hook `minimap_markers`.
+- [x] **P3-1 — Modèle de Waypoints & POI (`src/core/waypoints.rs`)**
+  - Waypoints personnalisés persistés, quête, mort, POIs intégrés des grandes villes de Wynncraft, commandes `/wynn wp add|remove|list|pois on|off`.
+- [x] **P3-2 — Rendu 3D des waypoints & beacons (`src/features/world_render.rs` / `render_level_stage`)**
+  - Rendu `WorldBeam` + `WorldText` avec distance formatée et `WorldDepth`.
+- [x] **P3-3 — Intégration Minimap Horizon (`minimap_markers`)**
+  - Exposition des waypoints et POIs actifs sur la minimap Horizon.
 - [ ] **P3-4 — Chargeur & cache de tuiles de carte + `DynamicTexture`**
   - Téléchargement asynchrone des tuiles de la carte Wynncraft, décodage RGBA en thread de fond, upload GPU via `create_dynamic_texture_with` (Linear + ClampToEdge) et gestion stricte du budget texture (`dynamic_texture_budget()`).
 - [ ] **P3-5 — Écran Carte interactive (`screen_opening`)**
   - Écran plein écran zoom/pan à la souris (et manette via `screen_action_pre`), affichage joueur, POI, territoires, recherche et création de waypoint au clic.
-- [ ] **P3-6 — Chemins de Lootrun 3D**
-  - Format de fichier de chemin, tracé 3D en monde (`WorldDrawContext`), mise en évidence des coffres.
+- [x] **P3-6 — Chemins de Lootrun 3D (`src/core/lootrun.rs`, `src/features/world_render.rs`)**
+  - Format texte import/export, modèle de parcours + coffres, rendu `WorldLine` + balises de coffres en 3D.
 
 ---
 
 ## Phase 4 — Trackers endgame, Chat & Trade Market
 
-- [ ] **P4-1 — Chat avancé & onglets (`client_chat_received`)**
-  - Catégorisation (Général, Guilde, Party, Whispers, Système/Loot), filtres anti-spam, timestamps.
-- [ ] **P4-2 — Tracker de Buffs & Cooldowns**
-  - Détection des buffs actifs et timers sur le HUD.
-- [ ] **P4-3 — Tracker Lootrun & Raid**
-  - Suivi des défis, boons/curses, temps restant, salles de raid et objectifs.
+- [x] **P4-1 — Chat avancé & anti-spam (`src/core/chat.rs`, `src/features/chat_filter.rs`, `client_chat_received`)**
+  - Catégorisation (Général, Guilde, Party, Whispers, Loot, Combat, Système), déduplication anti-spam avec compteur `[xN]` et timestamps.
+- [x] **P4-2 — Tracker de Buffs & Cooldowns (`src/core/trackers.rs`)**
+  - Modèle `BuffTracker` + parseur de buffs actifs avec décompte.
+- [x] **P4-3 — Tracker Lootrun & Raid (`src/core/trackers.rs`, `src/features/sync.rs`, `src/features/hud.rs`)**
+  - Parsing scoreboard sidebar Lootrun/Raid et affichage synthétique sur le panneau HUD.
 - [ ] **P4-4 — Helpers Trade Market**
   - Filtres rapides, mise en évidence des offres et suivi des ventes.
 

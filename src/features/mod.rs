@@ -1,6 +1,13 @@
 //! Thin adapters between `core` and `mod_api`.
 
+pub mod api_sync;
+pub mod chat_filter;
 pub mod commands;
+pub mod config_store;
+pub mod containers;
 pub mod dump;
 pub mod hud;
+pub mod spell_cast;
 pub mod sync;
+pub mod tooltips;
+pub mod world_render;

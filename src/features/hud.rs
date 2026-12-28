@@ -22,6 +22,26 @@ const MANA: u32 = 0xFF2F_7FD0;
 const TEXT: u32 = 0xFFFF_FFFF;
 const SPELL_TEXT: u32 = 0xFFFF_E070;
 const BADGE_TEXT: u32 = 0xFFB8_E8B0;
+const TRACKER_TEXT: u32 = 0xFF80_D8FF;
+
+/// Vanilla HUD layers that can be hidden when the Wynntils HUD replaces them.
+const VANILLA_LAYERS: [&str; 5] = [
+    "minecraft:player_health",
+    "minecraft:food_level",
+    "minecraft:armor_level",
+    "minecraft:experience_bar",
+    "minecraft:experience_level",
+];
+
+/// Whether a vanilla GUI layer should be suppressed (P2-9).
+pub fn should_hide_vanilla(
+    layer: &str,
+    hide_vanilla: bool,
+    on_wynncraft: bool,
+    hud_enabled: bool,
+) -> bool {
+    hide_vanilla && on_wynncraft && hud_enabled && VANILLA_LAYERS.contains(&layer)
+}
 
 pub fn element() -> HudElement {
     HudElement::new(ELEMENT, GuiLayerPlacement::Above(PARENT.into()), PARENT)
@@ -30,7 +50,11 @@ pub fn element() -> HudElement {
 /// Draws the panel in the top left corner, as tall as what it shows.
 pub fn draw(draw: &mut dyn DrawContext, view: &HudView) {
     let bars = [(&view.health, HEALTH), (&view.mana, MANA)];
-    let lines = [(&view.spell, SPELL_TEXT), (&view.badge, BADGE_TEXT)];
+    let lines = [
+        (&view.spell, SPELL_TEXT),
+        (&view.badge, BADGE_TEXT),
+        (&view.tracker, TRACKER_TEXT),
+    ];
 
     let mut width = BAR_WIDTH;
     let mut height = PADDING * 2.0 - GAP;
@@ -126,6 +150,7 @@ mod tests {
             }),
             spell: Some("R-L-?".into()),
             badge: Some("WC12 | A quest with quite a long name".into()),
+            tracker: None,
         };
         draw(&mut recorder, &view);
         let [px, py, pw, ph] = recorder.fills[0].0;

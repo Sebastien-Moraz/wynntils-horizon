@@ -1,0 +1,307 @@
+//! Waypoints and lootrun paths drawn in the world, and waypoints marked on the minimap.
+
+use mod_api::{
+    MinimapMarker, MinimapMarkersEvent, RenderLevelStage, RenderLevelStageEvent, WorldBeam,
+    WorldDepth, WorldLine, WorldText,
+};
+
+use crate::core::lootrun::LootrunPath;
+use crate::core::waypoints::Waypoint;
+
+const WAYPOINT_BEAM_HEIGHT: u32 = 256;
+/// How far above its block a waypoint's label floats.
+const WAYPOINT_LABEL_HEIGHT: f64 = 3.0;
+
+const PATH_WIDTH: f32 = 2.5;
+
+const CHEST_BEAM_HEIGHT: u32 = 12;
+const CHEST_COLOR: u32 = 0xBBFF_D700;
+/// How far above its block a chest's label floats.
+const CHEST_LABEL_HEIGHT: f64 = 1.5;
+
+/// Draws the enabled `waypoints`, when `show_waypoints`, and the `lootrun` path, when there is one.
+///
+/// Called for every stage of a view, it only draws at one. The view refuses geometry over its
+/// capacity, which other mods share: what is refused is left out of that frame.
+pub fn draw_level(
+    event: &mut RenderLevelStageEvent<'_>,
+    waypoints: &[Waypoint],
+    lootrun: Option<&LootrunPath>,
+    show_waypoints: bool,
+) {
+    if event.stage != RenderLevelStage::AfterTranslucentBlocks {
+        return;
+    }
+    if show_waypoints {
+        draw_waypoints(event, waypoints);
+    }
+    if let Some(path) = lootrun {
+        draw_lootrun(event, path);
+    }
+}
+
+fn draw_waypoints(event: &mut RenderLevelStageEvent<'_>, waypoints: &[Waypoint]) {
+    let cam = event.view.camera;
+    for wp in waypoints.iter().filter(|wp| wp.enabled) {
+        let [x, y, z] = block_foot(wp.x, wp.y, wp.z);
+        let beam = WorldBeam::new(
+            [x, y, z],
+            WAYPOINT_BEAM_HEIGHT,
+            wp.color,
+            WorldDepth::Tested,
+        );
+        let _ = event.draw.beam(&beam);
+
+        let dist = wp.distance_to(cam[0], cam[1], cam[2]);
+        let label = WorldText::new(
+            [x, y + WAYPOINT_LABEL_HEIGHT, z],
+            format!("{} ({})", wp.name, Waypoint::format_distance(dist)),
+            wp.color,
+            WorldDepth::ThroughWalls,
+        )
+        .scale_with_distance()
+        .background();
+        let _ = event.draw.text(&label);
+    }
+}
+
+fn draw_lootrun(event: &mut RenderLevelStageEvent<'_>, path: &LootrunPath) {
+    let lines: Vec<WorldLine> = path
+        .points
+        .windows(2)
+        .map(|pair| {
+            let [from, to] = [pair[0], pair[1]].map(|point| [point.x, point.y, point.z]);
+            WorldLine::new(from, to, path.color, PATH_WIDTH, WorldDepth::Tested)
+        })
+        .collect();
+    if !lines.is_empty() {
+        let _ = event.draw.lines(&lines);
+    }
+
+    for chest in &path.chests {
+        let [x, y, z] = block_foot(chest.x, chest.y, chest.z);
+        let beam = WorldBeam::new(
+            [x, y, z],
+            CHEST_BEAM_HEIGHT,
+            CHEST_COLOR,
+            WorldDepth::Tested,
+        );
+        let _ = event.draw.beam(&beam);
+
+        // Hidden by walls like its beam, so a long path's chests don't fill the screen.
+        let label = WorldText::new(
+            [x, y + CHEST_LABEL_HEIGHT, z],
+            format!("Chest T{}", chest.tier),
+            CHEST_COLOR,
+            WorldDepth::Tested,
+        );
+        let _ = event.draw.text(&label);
+    }
+}
+
+/// Marks the enabled `waypoints` on the minimap, when `show_minimap`. Those off the map are kept
+/// at its rim.
+pub fn fill_minimap_markers(
+    event: &mut MinimapMarkersEvent<'_>,
+    waypoints: &[Waypoint],
+    show_minimap: bool,
+) {
+    if !show_minimap {
+        return;
+    }
+    let enabled = waypoints.iter().filter(|wp| wp.enabled);
+    event.markers.extend(enabled.map(|wp| {
+        let [x, _, z] = block_foot(wp.x, wp.y, wp.z);
+        let mut marker = MinimapMarker::new([x, z]);
+        marker.rgb = wp.color & 0x00FF_FFFF;
+        marker.label = wp.name.clone();
+        marker.clamp_to_edge = true;
+        marker
+    }));
+}
+
+/// The centre of a block's bottom face.
+fn block_foot(x: i32, y: i32, z: i32) -> [f64; 3] {
+    [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5]
+}
+
+#[cfg(test)]
+mod tests {
+    use mod_api::{DrawError, WorldDrawContext, WorldRenderView};
+
+    use super::*;
+    use crate::core::lootrun::{ChestNode, PathPoint};
+    use crate::core::waypoints::WaypointKind;
+
+    #[derive(Default)]
+    struct Recorder {
+        beams: Vec<WorldBeam>,
+        texts: Vec<WorldText>,
+        batches: Vec<Vec<WorldLine>>,
+    }
+
+    impl WorldDrawContext for Recorder {
+        fn lines(&mut self, lines: &[WorldLine]) -> Result<(), DrawError> {
+            self.batches.push(lines.to_vec());
+            Ok(())
+        }
+
+        fn beam(&mut self, beam: &WorldBeam) -> Result<(), DrawError> {
+            self.beams.push(*beam);
+            Ok(())
+        }
+
+        fn text(&mut self, text: &WorldText) -> Result<(), DrawError> {
+            self.texts.push(text.clone());
+            Ok(())
+        }
+    }
+
+    fn drawn(
+        stage: RenderLevelStage,
+        waypoints: &[Waypoint],
+        lootrun: Option<&LootrunPath>,
+        show_waypoints: bool,
+    ) -> Recorder {
+        let mut draw = Recorder::default();
+        let view = WorldRenderView::new([10.0, 64.0, -20.0], 0.0, 0);
+        let mut event = RenderLevelStageEvent {
+            stage,
+            view: &view,
+            draw: &mut draw,
+        };
+        draw_level(&mut event, waypoints, lootrun, show_waypoints);
+        draw
+    }
+
+    /// An enabled waypoint 42 blocks from the camera, and a disabled one.
+    fn waypoints() -> [Waypoint; 2] {
+        let mut shown = Waypoint::new("Ragni", 52, 64, -20, WaypointKind::Custom);
+        shown.color = 0x8012_3456;
+        let mut hidden = Waypoint::new("Detlas", 0, 0, 0, WaypointKind::Poi);
+        hidden.enabled = false;
+        [shown, hidden]
+    }
+
+    fn path(points: &[[f64; 3]]) -> LootrunPath {
+        LootrunPath {
+            name: "test".into(),
+            points: points
+                .iter()
+                .map(|&[x, y, z]| PathPoint { x, y, z })
+                .collect(),
+            chests: vec![ChestNode {
+                x: -3,
+                y: 70,
+                z: 4,
+                tier: 3,
+                note: None,
+            }],
+            color: 0xFF00_FF00,
+        }
+    }
+
+    #[test]
+    fn enabled_waypoints_get_a_beam_and_a_label() {
+        let draw = drawn(
+            RenderLevelStage::AfterTranslucentBlocks,
+            &waypoints(),
+            None,
+            true,
+        );
+        assert_eq!(
+            draw.beams,
+            [WorldBeam::new(
+                [52.5, 64.0, -19.5],
+                256,
+                0x8012_3456,
+                WorldDepth::Tested
+            )]
+        );
+        assert_eq!(
+            draw.texts,
+            [WorldText::new(
+                [52.5, 67.0, -19.5],
+                "Ragni (42m)",
+                0x8012_3456,
+                WorldDepth::ThroughWalls
+            )
+            .scale_with_distance()
+            .background()]
+        );
+        assert!(draw.batches.is_empty());
+    }
+
+    #[test]
+    fn a_lootrun_is_drawn_without_the_waypoints() {
+        let path = path(&[[0.0; 3], [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]);
+        let draw = drawn(
+            RenderLevelStage::AfterTranslucentBlocks,
+            &waypoints(),
+            Some(&path),
+            false,
+        );
+        let line = |from, to| WorldLine::new(from, to, 0xFF00_FF00, 2.5, WorldDepth::Tested);
+        assert_eq!(
+            draw.batches,
+            [vec![
+                line([0.0; 3], [1.0, 2.0, 3.0]),
+                line([1.0, 2.0, 3.0], [4.0, 5.0, 6.0]),
+            ]]
+        );
+        assert_eq!(
+            draw.beams,
+            [WorldBeam::new(
+                [-2.5, 70.0, 4.5],
+                12,
+                0xBBFF_D700,
+                WorldDepth::Tested
+            )]
+        );
+        assert_eq!(draw.texts.len(), 1);
+        assert_eq!(draw.texts[0].text, "Chest T3");
+    }
+
+    #[test]
+    fn a_path_of_one_point_has_no_line() {
+        let path = path(&[[0.0; 3]]);
+        let draw = drawn(
+            RenderLevelStage::AfterTranslucentBlocks,
+            &[],
+            Some(&path),
+            true,
+        );
+        assert!(draw.batches.is_empty());
+        assert_eq!(draw.beams.len(), 1);
+    }
+
+    #[test]
+    fn other_stages_draw_nothing() {
+        let path = path(&[[0.0; 3], [1.0; 3]]);
+        for stage in RenderLevelStage::ALL {
+            let draw = drawn(stage, &waypoints(), Some(&path), true);
+            let expected = stage == RenderLevelStage::AfterTranslucentBlocks;
+            assert_eq!(!draw.beams.is_empty(), expected, "{stage:?}");
+            assert_eq!(!draw.texts.is_empty(), expected, "{stage:?}");
+            assert_eq!(!draw.batches.is_empty(), expected, "{stage:?}");
+        }
+    }
+
+    #[test]
+    fn enabled_waypoints_are_added_to_the_minimap() {
+        let other = MinimapMarker::new([1.0, 2.0]);
+        let mut markers = vec![other.clone()];
+        let mut event = MinimapMarkersEvent {
+            markers: &mut markers,
+        };
+        fill_minimap_markers(&mut event, &waypoints(), false);
+        assert_eq!(event.markers.len(), 1);
+        fill_minimap_markers(&mut event, &waypoints(), true);
+
+        let mut expected = MinimapMarker::new([52.5, -19.5]);
+        expected.rgb = 0x12_3456;
+        expected.label = "Ragni".into();
+        expected.clamp_to_edge = true;
+        assert_eq!(markers, [other, expected]);
+    }
+}

@@ -5,18 +5,29 @@ Inspiré de Wynntils, réécrit de zéro en Rust sur l'API publique `mod_api` (s
 
 *A native Rust client mod for playing Wynncraft on Horizon (Minecraft 26.4.1). Inspired by Wynntils, written from scratch on `mod_api` (no mixins), not affiliated with it.*
 
-## État actuel (Phase 1 terminée)
+## État actuel (Phases 0-2, 1, 2, 3 partielle & 4 partielle)
 
-- **Panneau HUD** en haut à gauche : vie, mana, sort en cours (`R-L-?`), monde (`WCxx`) et quête suivie.
-- **Détection automatique** : actif uniquement sur `wynncraft.com`, `.net` et `.org` (ou en mode démo). Le mod n'envoie rien au serveur.
-- **Décodage PUA** : lit les glyphes Private Use Area de Wynncraft pour la vie, la mana et les clics de sorts.
-- **42 tests unitaires** sur les parseurs `src/core/`, le rendu HUD et les commandes.
+- **Panneau HUD** : vie, mana, sort en cours (`R-L-?`), monde (`WCxx`), quête suivie, trackers Lootrun/Raid et masquage optionnel des barres vanilla.
+- **Items & API Wynncraft v3** : parseur de lore (formats classique & glyphes), sync & cache disque 24h de `/v3/item/database`, enrichissement tooltips (`%` de roll, bornes `[min..max]`, étoiles), surlignage rareté & badges, verrouillage de slots, recherche dans les conteneurs.
+- **Macros de sorts** : Pavé numérique 1–4 / F6–F9 (compatibles AZERTY/QWERTY), séquences inversées Archer, exécution passive via `click_mapping`.
+- **Navigation 3D & Minimap** : waypoints persistés, POIs des villes de Wynncraft, beacons + labels 3D (`WorldDrawContext`), marqueurs minimap (`minimap_markers`) et chemins Lootrun 3D.
+- **Chat** : catégorisation des canaux et déduplication anti-spam avec timestamps.
+- **Configuration persistée** : `wynntils_horizon.toml` sans dépendance externe (`0` crate tiers).
+- **214 tests unitaires** couvrant tous les parseurs `src/core/` et adaptateurs `src/features/`.
 
 | Commande / Command | Effet / Effect |
 | --- | --- |
-| `/wynn status` | Affiche l'état lu par le mod / shows what the mod has read |
-| `/wynn hud toggle` | Affiche ou cache le panneau / shows or hides the panel |
-| `/wynn demo on`, `/wynn demo off` | Valeurs d'exemple hors de Wynncraft / sample values away from Wynncraft |
+| `/wynn status` | Affiche l'état lu par le mod |
+| `/wynn dump` | Exporte une capture brute + hex codepoints pour debug/calibration |
+| `/wynn hud toggle` | Affiche ou cache le panneau HUD |
+| `/wynn hud vanilla on\|off` | Affiche ou masque les barres vanilla sur Wynncraft |
+| `/wynn demo on\|off` | Valeurs d'exemple hors de Wynncraft |
+| `/wynn lock` | Verrouille / déverrouille le slot hotbar sélectionné |
+| `/wynn search <query>` / `clear` | Filtre et surligne les items dans les conteneurs (`@mythic`, texte...) |
+| `/wynn api refresh` | Recharge la base d'items API Wynncraft v3 |
+| `/wynn spells on\|off` | Active / désactive les macros de sorts (Numpad 1–4 / F6–F9) |
+| `/wynn wp add\|remove\|list` | Gère les waypoints 3D & minimap |
+| `/wynn wp pois on\|off` | Affiche / masque les villes principales de Wynncraft |
 
 ## Documentation & Planification
 
