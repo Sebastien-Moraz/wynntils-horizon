@@ -15,12 +15,13 @@ use mod_api::{
 
 use crate::core::state::WynnState;
 use crate::features::commands::{self, WynnCommand};
-use crate::features::{hud, sync};
+use crate::features::{dump, hud, sync};
 
 #[derive(Default)]
 struct Shared {
     state: WynnState,
     ticks: u64,
+    last_overlay_chat: Option<String>,
 }
 
 #[derive(Default)]
@@ -49,10 +50,12 @@ impl Hooks for WynntilsMod {
         event: &mut ClientChatReceivedEvent<'_>,
     ) -> Flow {
         if event.overlay {
+            let plain = event.message.plain();
             let mut shared = self.shared();
             if shared.state.on_wynncraft() {
-                shared.state.update_action_bar(Some(&event.message.plain()));
+                shared.state.update_action_bar(Some(&plain));
             }
+            shared.last_overlay_chat = Some(plain);
         }
         Flow::Continue
     }
@@ -92,7 +95,13 @@ impl Hooks for WynntilsMod {
         let Some(command) = command else {
             return Flow::Continue;
         };
-        let answer = command.run(&mut self.shared().state);
+        let answer = match command {
+            WynnCommand::Dump => {
+                let shared = self.shared();
+                dump::run(host, &shared.state, shared.last_overlay_chat.as_deref())
+            }
+            other => other.run(&mut self.shared().state),
+        };
         for line in answer {
             // Refused only for text over the size or nesting limits, which these never reach.
             let _ = host.chat_line(Text::literal(format!("[Wynntils] {line}")));

@@ -9,9 +9,9 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 - [ ] **P0-1 — Test de connexion Horizon 26.4.1 sur `play.wynncraft.com`**
   - Lancer Horizon avec le `.hmod` Phase 1 installé et rejoindre `play.wynncraft.com`.
   - Vérifier protocole 779, chargement du resource pack serveur, rendu des glyphes PUA et des menus coffres.
-- [ ] **P0-2 — Commande de capture debug `/wynn dump`**
-  - Ajouter `/wynn dump` (client-only) qui écrit dans un fichier temporaire (ou affiche en log) les textes bruts + hex codepoints de l'actionbar, du scoreboard sidebar, du tab list et de l'item tenu en main.
-  - Utiliser ces captures pour ajouter des tests de régression réels dans `src/core/`.
+- [x] **P0-2 — Commande de capture debug `/wynn dump`**
+  - Implémenté `/wynn dump` (client-only) dans `src/core/dump.rs` et `src/features/dump.rs` : écrit dans le dossier temporaire les textes bruts + littéraux Rust `\u{XXXX}` + codepoints hex de l'actionbar, des titres, du scoreboard sidebar, du tab list, des boss bars et de l'item tenu en main.
+  - Les fixtures de régression réelles seront ajoutées en **P0-3** dès réception des captures en jeu.
 - [ ] **P0-3 — Calibration des parseurs Phase 1 sur captures réelles**
   - Ajuster `src/core/actionbar.rs`, `src/core/sidebar.rs` et `src/core/tab_list.rs` selon les formats réels observés sur Wynncraft (notamment `Territory`/`Area`, `Event`, `Class`/`Level` et états lobby vs en jeu).
 

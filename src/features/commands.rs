@@ -9,14 +9,16 @@ pub enum WynnCommand {
     Status,
     ToggleHud,
     Demo(bool),
+    Dump,
 }
 
 /// Each usage and what it runs.
-const USAGES: [(&str, WynnCommand); 4] = [
+const USAGES: [(&str, WynnCommand); 5] = [
     ("wynn status", WynnCommand::Status),
     ("wynn hud toggle", WynnCommand::ToggleHud),
     ("wynn demo on", WynnCommand::Demo(true)),
     ("wynn demo off", WynnCommand::Demo(false)),
+    ("wynn dump", WynnCommand::Dump),
 ];
 
 pub fn register(commands: &mut Vec<Command>) {
@@ -53,6 +55,7 @@ impl WynnCommand {
                     .to_owned(),
                 ]
             }
+            Self::Dump => Vec::new(),
         }
     }
 }
@@ -71,6 +74,7 @@ mod tests {
         assert_eq!(parse("wynn status"), Some(WynnCommand::Status));
         assert_eq!(parse("wynn hud toggle"), Some(WynnCommand::ToggleHud));
         assert_eq!(parse("wynn demo off"), Some(WynnCommand::Demo(false)));
+        assert_eq!(parse("wynn dump"), Some(WynnCommand::Dump));
         assert_eq!(parse("wynn"), None);
         assert_eq!(parse("wynn demo"), None);
         assert_eq!(parse("time set day"), None);
