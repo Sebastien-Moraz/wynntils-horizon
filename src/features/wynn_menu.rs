@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use mod_api::{DrawContext, Flow};
 
 use crate::core::config::Config;
-use crate::features::config_store;
+use crate::features::{config_store, ui_theme};
 
 /// What the menu asks its caller to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,17 +32,8 @@ const LEFT_BUTTON: i32 = 0;
 /// GLFW's control, alt and super bits.
 const SHORTCUT_MODIFIERS: u32 = 2 | 4 | 8;
 
-const BACKDROP: u32 = 0xA000_0000;
-const PANEL: u32 = 0xF014_1418;
-const BAR: u32 = 0xFF22_1C30;
-const ACCENT: u32 = 0xFF8A_5CD0;
-const ITEM: u32 = 0xFF22_222A;
-const HOVERED: u32 = 0xFF34_3444;
-const SELECTED: u32 = 0xFFFF_E070;
-const TEXT: u32 = 0xFFFF_FFFF;
-const DIMMED: u32 = 0xFFA0_A0A8;
-const ON: u32 = 0xFF2E_9E48;
-const OFF: u32 = 0xFFB0_3A3A;
+/// The entry under the pointer.
+const HOVERED: u32 = ui_theme::BG_CARD_HOVER;
 
 const PANEL_WIDTH: f32 = 440.0;
 const MARGIN: f32 = 4.0;
@@ -51,7 +42,7 @@ const TITLE_HEIGHT: f32 = 16.0;
 const HEADER_HEIGHT: f32 = 12.0;
 const BUTTON_HEIGHT: f32 = 20.0;
 const GAP: f32 = 2.0;
-const PILL_WIDTH: f32 = 30.0;
+const PILL_WIDTH: f32 = 34.0;
 const MIN_ROW_HEIGHT: f32 = 14.0;
 const MAX_ROW_HEIGHT: f32 = 24.0;
 /// Rows at least this tall have room for the description under the name.
@@ -200,60 +191,35 @@ impl WynnMenuScreen {
         let [width, height] = draw.size();
         let layout = Layout::new([width, height]);
         let [x, y, panel_width, _] = layout.panel;
-        draw.fill([0.0, 0.0, width, height], BACKDROP);
-        draw.fill(layout.panel, PANEL);
-        draw.fill([x, y, panel_width, TITLE_HEIGHT], BAR);
-        draw.fill([x, y + TITLE_HEIGHT - 1.0, panel_width, 1.0], ACCENT);
-        let title_width = panel_width - 2.0 * PADDING;
-        draw_clipped(draw, TITLE, [x + PADDING, y + 4.0], title_width, TEXT);
+        draw.fill([0.0, 0.0, width, height], ui_theme::BG_DARK);
+        ui_theme::draw_ornate_panel(draw, layout.panel);
+        let title = [x + 2.0, y + 2.0, panel_width - 4.0, TITLE_HEIGHT];
+        ui_theme::draw_header_bar(draw, title, TITLE);
 
         let header = y + TITLE_HEIGHT + PADDING;
-        draw.text("Quick Launch", [x + PADDING, header], ACCENT, true);
-        draw.text("Settings", [layout.row_x, header], ACCENT, true);
+        for (label, left, width) in [
+            ("Quick Launch", x + PADDING, layout.button_width),
+            ("Settings", layout.row_x, layout.row_width),
+        ] {
+            draw.text(label, [left, header], ui_theme::TEXT_GOLD, true);
+            ui_theme::draw_divider(draw, [left, header + 9.0], width);
+        }
 
         let hovered = layout.item_at(mouse);
         for index in 0..ITEMS {
             let rect = layout.item(index);
-            let [left, top, width, height] = rect;
-            let fill = if hovered == Some(index) {
-                HOVERED
-            } else {
-                ITEM
-            };
-            draw.fill(rect, fill);
-            if index == self.selected {
-                outline(draw, rect, SELECTED);
-            }
+            let hovered = hovered == Some(index);
             if let Some(&(label, _)) = BUTTONS.get(index) {
-                let at = [left + 4.0, top + 6.0];
-                draw_clipped(draw, label, at, width - 8.0, TEXT);
-                continue;
-            }
-            let toggle = &TOGGLES[index - BUTTONS.len()];
-            let text_width = width - PILL_WIDTH - 12.0;
-            let described = layout.row_height >= DESCRIBED_ROW_HEIGHT;
-            let name_y = if described {
-                top + 2.0
+                ui_theme::draw_button(draw, rect, label, hovered, true);
             } else {
-                top + ((height - 8.0) / 2.0).floor()
-            };
-            draw_clipped(draw, toggle.name, [left + 4.0, name_y], text_width, TEXT);
-            if described {
-                let at = [left + 4.0, top + 12.0];
-                draw_clipped(draw, toggle.description, at, text_width, DIMMED);
+                let toggle = &TOGGLES[index - BUTTONS.len()];
+                let described = layout.row_height >= DESCRIBED_ROW_HEIGHT;
+                draw_toggle(draw, rect, toggle, (toggle.get)(config), hovered, described);
             }
-            let (label, color) = if (toggle.get)(config) {
-                ("[ON]", ON)
-            } else {
-                ("[OFF]", OFF)
-            };
-            let pill = [left + width - PILL_WIDTH - 3.0, top + 1.0];
-            draw.fill([pill[0], pill[1], PILL_WIDTH, height - 2.0], color);
-            let at = [
-                pill[0] + ((PILL_WIDTH - draw.text_width(label)) / 2.0).floor(),
-                top + ((height - 8.0) / 2.0).floor(),
-            ];
-            draw.text(label, at, TEXT, true);
+            // The keyboard's place, which may be elsewhere than the pointer.
+            if index == self.selected {
+                ui_theme::draw_outline(draw, rect, ui_theme::TEXT_GOLD);
+            }
         }
     }
 
@@ -405,12 +371,53 @@ fn draw_clipped(draw: &mut dyn DrawContext, text: &str, at: [f32; 2], width: f32
     draw.text(shown, at, color, true);
 }
 
-/// A one pixel border just inside `rect`.
-fn outline(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], argb: u32) {
-    draw.fill([x, y, w, 1.0], argb);
-    draw.fill([x, y + h - 1.0, w, 1.0], argb);
-    draw.fill([x, y, 1.0, h], argb);
-    draw.fill([x + w - 1.0, y, 1.0, h], argb);
+/// A setting's card: its name, what it does if `described`, and its state.
+fn draw_toggle(
+    draw: &mut dyn DrawContext,
+    rect: [f32; 4],
+    toggle: &Toggle,
+    on: bool,
+    hovered: bool,
+    described: bool,
+) {
+    ui_theme::draw_card(draw, rect);
+    if hovered {
+        draw.fill(ui_theme::inset(rect, 2.0), HOVERED);
+        ui_theme::draw_outline(draw, ui_theme::inset(rect, 1.0), ui_theme::BORDER_GOLD);
+    }
+    let [left, top, width, height] = rect;
+    let text_width = width - PILL_WIDTH - 12.0;
+    let name_y = if described {
+        top + 3.0
+    } else {
+        top + ((height - ui_theme::TEXT_HEIGHT) / 2.0).floor()
+    };
+    let name_color = if hovered {
+        ui_theme::TEXT_GOLD
+    } else {
+        ui_theme::TEXT_PRIMARY
+    };
+    let at = [left + 5.0, name_y];
+    draw_clipped(draw, toggle.name, at, text_width, name_color);
+    if described {
+        let at = [left + 5.0, top + 12.0];
+        draw_clipped(
+            draw,
+            toggle.description,
+            at,
+            text_width,
+            ui_theme::TEXT_MUTED,
+        );
+    }
+    let pill_height = (height - 2.0).min(ui_theme::PILL_HEIGHT);
+    let pill = [
+        left + width - PILL_WIDTH - 4.0,
+        top + ((height - pill_height) / 2.0).floor(),
+        PILL_WIDTH,
+        pill_height,
+    ];
+    let label = if on { "[ON]" } else { "[OFF]" };
+    ui_theme::draw_toggle_pill(draw, pill, label, on, hovered);
 }
 
 fn contains([x, y, width, height]: [f32; 4], [mx, my]: [f32; 2]) -> bool {
@@ -602,6 +609,10 @@ mod tests {
         let count = |label: &str| drawn.texts.iter().filter(|t| *t == label).count();
         assert_eq!((count("[ON]"), count("[OFF]")), (on, TOGGLES.len() - on));
         assert!(drawn.fills.contains(&(Layout::new(VIEW).item(1), HOVERED)));
+        let toggle = BUTTONS.len() + 2;
+        let drawn = paint(&screen, VIEW, middle(toggle, VIEW), &config);
+        let inside = ui_theme::inset(Layout::new(VIEW).item(toggle), 2.0);
+        assert!(drawn.fills.contains(&(inside, HOVERED)));
 
         for viewport in [VIEW, SMALL] {
             for (rect, _) in paint(&screen, viewport, [0.0, 0.0], &config).fills {

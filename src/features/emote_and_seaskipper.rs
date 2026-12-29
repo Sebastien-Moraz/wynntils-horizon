@@ -9,24 +9,24 @@ use std::f32::consts::{FRAC_PI_4, TAU};
 use mod_api::{DrawContext, Flow};
 
 use crate::core::waypoints::Waypoint;
+use crate::features::ui_theme;
 
 const LEFT_BUTTON: i32 = 0;
 /// GLFW's control, alt and super bits.
 const SHORTCUT_MODIFIERS: u32 = 2 | 4 | 8;
 
-const BACKDROP: u32 = 0xA000_0000;
-const WEDGE: u32 = 0xE022_222A;
+const OPAQUE: u32 = 0xFF00_0000;
+const WEDGE: u32 = ui_theme::BG_PANEL | OPAQUE;
 /// Every other wedge, so that neighbours are told apart.
-const WEDGE_ALTERNATE: u32 = 0xE02C_2C36;
-const HOVERED: u32 = 0xF08A_5CD0;
-const OCEAN: u32 = 0xF012_3048;
-const BAR: u32 = 0xD000_0000;
-const PANEL: u32 = 0xF014_1418;
-const TEXT: u32 = 0xFFFF_FFFF;
-const DIMMED: u32 = 0xFFA0_A0A8;
-const PORT: u32 = 0xFFFF_E070;
-const PLAYER: u32 = 0xFF55_FF55;
-const OUTLINE: u32 = 0xFF00_0000;
+const WEDGE_ALTERNATE: u32 = ui_theme::BG_HEADER | OPAQUE;
+/// The wedge under the pointer. Nothing else of the wheel has this color.
+const HOVERED: u32 = ui_theme::BORDER_BRONZE;
+const OCEAN: u32 = 0xFF12_3048;
+const PORT: u32 = ui_theme::TEXT_GOLD;
+const PLAYER: u32 = ui_theme::TEXT_SUCCESS;
+const TEXT: u32 = ui_theme::TEXT_PRIMARY;
+const DIMMED: u32 = ui_theme::TEXT_MUTED;
+const OUTLINE: u32 = ui_theme::BORDER_DARK;
 
 // ---------------------------------------------------------------------------------------------
 // Emote wheel
@@ -94,8 +94,13 @@ impl EmoteWheelScreen {
         let center = [width / 2.0, height / 2.0];
         let radius = (width.min(height) / 2.0 - 8.0).clamp(INNER_RADIUS, OUTER_RADIUS);
         let hovered = wedge_at(mouse, size);
-        draw.fill([0.0, 0.0, width, height], BACKDROP);
+        draw.fill([0.0, 0.0, width, height], ui_theme::BG_DARK);
+        // The rim shows around the wedges, and the hub fills the dead zone.
+        draw_disc(draw, center, radius + 2.0 * CELL, OUTLINE);
+        draw_disc(draw, center, radius + CELL, ui_theme::BORDER_GOLD);
         draw_wheel(draw, center, radius, hovered);
+        draw_disc(draw, center, INNER_RADIUS, ui_theme::BORDER_GOLD);
+        draw_disc(draw, center, INNER_RADIUS - CELL, WEDGE);
 
         let label_radius = (INNER_RADIUS + radius) / 2.0;
         for (index, (label, _)) in EMOTES.iter().enumerate() {
@@ -105,10 +110,12 @@ impl EmoteWheelScreen {
                 center[1] - cos * label_radius,
             ];
             draw_centered(draw, label, [at[0], at[1] - 9.0], TEXT);
-            draw_centered(draw, &(index + 1).to_string(), [at[0], at[1] + 1.0], DIMMED);
+            let color = if hovered == Some(index) { TEXT } else { DIMMED };
+            draw_centered(draw, &(index + 1).to_string(), [at[0], at[1] + 1.0], color);
         }
         let middle = hovered.map_or("Emotes", |index| EMOTES[index].0);
-        draw_centered(draw, middle, [center[0], center[1] - 4.0], TEXT);
+        let at = [center[0], center[1] - 4.0];
+        draw_centered(draw, middle, at, ui_theme::TEXT_GOLD);
     }
 
     /// A left click outside the dead zone picks the wedge under the mouse.
@@ -141,6 +148,19 @@ impl EmoteWheelScreen {
         match number.as_bytes() {
             &[digit @ b'1'..=b'8'] => (Flow::Cancel, select(usize::from(digit - b'1'))),
             _ => ignored,
+        }
+    }
+}
+
+/// A disc of the cells whose middle is within `radius`, as [`draw_wheel`] picks them.
+fn draw_disc(draw: &mut dyn DrawContext, [cx, cy]: [f32; 2], radius: f32, argb: u32) {
+    let rows = (radius / CELL).ceil() as i32;
+    for row in -rows..rows {
+        let dy = (row as f32 + 0.5) * CELL;
+        let reach = (radius * radius - dy * dy).max(0.0).sqrt();
+        let half = (reach / CELL + 0.5).floor() * CELL;
+        if half > 0.0 {
+            draw.fill([cx - half, cy + row as f32 * CELL, half * 2.0, CELL], argb);
         }
     }
 }
@@ -288,32 +308,42 @@ impl SeaskipperScreen {
     pub fn draw(&self, draw: &mut dyn DrawContext, mouse: [f32; 2], player: Option<[f64; 3]>) {
         let size = draw.size();
         let [width, height] = size;
-        draw.fill([0.0, 0.0, width, height], OCEAN);
+        draw.fill([0.0, 0.0, width, height], ui_theme::BG_DARK);
+        ui_theme::draw_ornate_panel(draw, [0.0, 0.0, width, height]);
+        let sea = [2.0, BAR_HEIGHT, width - 4.0, height - 2.0 * BAR_HEIGHT];
+        draw.fill(sea, OCEAN);
 
         let hovered = port_at(mouse, size);
         let mut placed: Vec<[f32; 4]> = Vec::new();
         for port in &PORTS {
             let [x, y] = port_position(port, size);
-            let color = if hovered == Some(port) { HOVERED } else { PORT };
-            draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], OUTLINE);
-            draw.fill([x - 2.0, y - 2.0, 4.0, 4.0], color);
+            let is_hovered = hovered == Some(port);
+            if is_hovered {
+                draw.fill([x - 5.0, y - 5.0, 10.0, 10.0], TEXT);
+                draw.fill([x - 4.0, y - 4.0, 8.0, 8.0], OUTLINE);
+                draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], PORT);
+            } else {
+                draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], OUTLINE);
+                draw.fill([x - 2.0, y - 2.0, 4.0, 4.0], PORT);
+            }
             // Right of the dot, or left of it at the screen's edge; left out if it would overlap.
             let text_width = draw.text_width(port.name);
-            let left = if x + 5.0 + text_width > width {
-                x - 5.0 - text_width
+            let left = if x + 7.0 + text_width > width - 3.0 {
+                x - 7.0 - text_width
             } else {
-                x + 5.0
+                x + 7.0
             };
             let label = [left, y - 4.0, text_width, LINE_HEIGHT];
             if !placed.iter().any(|&other| overlaps(label, other)) {
                 placed.push(label);
-                draw.text(port.name, [left, y - 4.0], TEXT, true);
+                let color = if is_hovered { PORT } else { TEXT };
+                draw.text(port.name, [left, y - 4.0], color, true);
             }
         }
 
         if let Some([px, _, pz]) = player {
             let [x, y] = project(px, pz, size);
-            let x = x.clamp(4.0, (width - 4.0).max(4.0));
+            let x = x.clamp(6.0, (width - 6.0).max(6.0));
             let y = y.clamp(
                 BAR_HEIGHT + 4.0,
                 (height - BAR_HEIGHT - 4.0).max(BAR_HEIGHT + 4.0),
@@ -322,10 +352,15 @@ impl SeaskipperScreen {
             draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], PLAYER);
         }
 
-        draw.fill([0.0, 0.0, width, BAR_HEIGHT], BAR);
-        draw_centered(draw, TITLE, [width / 2.0, 3.0], TEXT);
-        draw.fill([0.0, height - BAR_HEIGHT, width, BAR_HEIGHT], BAR);
-        draw_centered(draw, LEGEND, [width / 2.0, height - BAR_HEIGHT + 3.0], TEXT);
+        let bar = [2.0, 2.0, width - 4.0, BAR_HEIGHT - 2.0];
+        ui_theme::draw_header_bar(draw, bar, TITLE);
+        let top = height - BAR_HEIGHT;
+        draw.fill(
+            [2.0, top, width - 4.0, BAR_HEIGHT - 2.0],
+            ui_theme::BG_HEADER,
+        );
+        ui_theme::draw_divider(draw, [2.0, top], width - 4.0);
+        draw_centered(draw, LEGEND, [width / 2.0, top + 2.0], DIMMED);
 
         if let Some(port) = hovered {
             draw_tooltip(draw, mouse, port, player);
@@ -379,21 +414,24 @@ fn draw_tooltip(
     player: Option<[f64; 3]>,
 ) {
     let lines = tooltip_lines(port, player);
-    let [width, height] = draw.size();
+    let viewport = draw.size();
     let box_width = lines
         .iter()
         .map(|line| draw.text_width(line))
         .fold(0.0, f32::max)
         + 8.0;
     let box_height = lines.len() as f32 * LINE_HEIGHT + 6.0;
-    let x = if mx + 10.0 + box_width > width {
+    let x = if mx + 10.0 + box_width > viewport[0] {
         mx - 10.0 - box_width
     } else {
         mx + 10.0
     };
-    let x = x.max(0.0);
-    let y = (my + 10.0).min(height - box_height).max(0.0);
-    draw.fill([x, y, box_width, box_height], PANEL);
+    let rect = [x, my + 10.0, box_width, box_height];
+    let rect = ui_theme::clamp_screen_rect(rect, viewport, 2.0);
+    // Twice, so that the map's names don't show through.
+    draw.fill(rect, ui_theme::BG_DARK);
+    ui_theme::draw_ornate_panel(draw, rect);
+    let [x, y, ..] = rect;
     for (index, line) in lines.iter().enumerate() {
         let color = if index == 0 { PORT } else { TEXT };
         let at = [x + 4.0, y + 4.0 + index as f32 * LINE_HEIGHT];
