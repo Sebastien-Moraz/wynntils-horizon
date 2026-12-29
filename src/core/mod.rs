@@ -4,6 +4,7 @@ pub mod actionbar;
 pub mod api_v3;
 pub mod chat;
 pub mod chest_tracker;
+pub mod combat;
 pub mod config;
 pub mod containers;
 pub mod dump;
