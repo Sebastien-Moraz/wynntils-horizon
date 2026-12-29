@@ -1,6 +1,7 @@
 //! Pure parsing and state: nothing here knows about `mod_api`, so all of it is unit-tested as is.
 
 pub mod actionbar;
+pub mod api_v3;
 pub mod chat;
 pub mod config;
 pub mod containers;
