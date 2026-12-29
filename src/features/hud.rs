@@ -1,8 +1,12 @@
 //! The HUD: health and mana bars, the spell being cast, the world and quest, and the lootrun or
 //! raid tracker, in one panel ([`draw`]) or one per overlay of a layout ([`draw_with_layout`]).
+//! A layout also shows the charges of the action bar, and what [`HudExtras`] carries.
+
+use std::borrow::Cow;
 
 use mod_api::{DrawContext, GuiLayerPlacement, HudElement};
 
+use crate::core::actionbar::{Element, MeterKind};
 use crate::core::overlay_layout::{self, OverlaySpec};
 use crate::core::state::{Bar, HudView};
 
@@ -51,11 +55,31 @@ pub fn element() -> HudElement {
     HudElement::new(ELEMENT, GuiLayerPlacement::Above(PARENT.into()), PARENT)
 }
 
-/// One row of a panel, with its color.
-#[derive(Clone, Copy)]
+/// Live data of the trackers that [`HudView`] doesn't carry. What is `None` isn't shown.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HudExtras<'a> {
+    pub territory: Option<&'a str>,
+    pub territory_guild: Option<&'a str>,
+    pub emeralds_compact: Option<&'a str>,
+    /// What is gained in an hour; "/h" is added if it isn't there.
+    pub emeralds_per_hour: Option<&'a str>,
+    pub dps: Option<u64>,
+    pub hps: Option<u64>,
+    pub chest_dry_streak: Option<u32>,
+    pub total_chests: Option<u32>,
+    pub active_chat_tab: Option<&'a str>,
+}
+
+/// One row of a panel, with its color. Only lines put together for this frame are owned.
 enum Row<'a> {
     Bar(&'a Bar, u32),
-    Line(&'a str, u32),
+    Line(Cow<'a, str>, u32),
+}
+
+impl<'a> Row<'a> {
+    fn line(text: impl Into<Cow<'a, str>>, color: u32) -> Self {
+        Self::Line(text.into(), color)
+    }
 }
 
 impl Row<'_> {
@@ -74,10 +98,10 @@ pub fn draw(draw: &mut dyn DrawContext, view: &HudView) {
     rows.extend(
         view.badge
             .as_deref()
-            .map(|line| Row::Line(line, BADGE_TEXT)),
+            .map(|line| Row::line(line, BADGE_TEXT)),
     );
     let tracker = view.tracker.as_deref();
-    rows.extend(tracker.map(|line| Row::Line(line, TRACKER_TEXT)));
+    rows.extend(tracker.map(|line| Row::line(line, TRACKER_TEXT)));
 
     let [width, height] = content_size(draw, &rows);
     // A long quest name is cut at the screen's middle, clear of the boss bars.
@@ -95,23 +119,44 @@ pub fn draw(draw: &mut dyn DrawContext, view: &HudView) {
 /// Draws each enabled overlay of `layout` that has something to show, in the order of the layout.
 ///
 /// A panel is only as large as its content, against the side of its box the overlay is anchored
-/// to. Lines too long for the box are wrapped, and what still doesn't fit is cut. Overlays the
-/// view has no data for, such as the buffs for now, draw nothing.
+/// to. Lines too long for the box are wrapped, and what still doesn't fit is cut; the damage and
+/// emerald overlays are a single line, shrunk to the box instead. Overlays without data draw
+/// nothing.
 pub fn draw_with_layout(draw: &mut dyn DrawContext, view: &HudView, layout: &[OverlaySpec]) {
+    draw_with_layout_extras(draw, view, layout, &HudExtras::default());
+}
+
+/// [`draw_with_layout`], with the data of `extras` too.
+pub fn draw_with_layout_extras(
+    draw: &mut dyn DrawContext,
+    view: &HudView,
+    layout: &[OverlaySpec],
+    extras: &HudExtras<'_>,
+) {
     let viewport = draw.size();
     for spec in layout.iter().filter(|spec| spec.enabled) {
         let opacity = finite_or_one(spec.opacity).clamp(0.0, 1.0);
-        let rows = overlay_rows(view, &spec.id);
+        let mut rows = overlay_rows(view, extras, &spec.id);
         if rows.is_empty() || opacity == 0.0 {
             continue;
         }
         // The same scale as in `resolve_rect`.
-        let scale =
+        let mut scale =
             finite_or_one(spec.scale).clamp(overlay_layout::MIN_SCALE, overlay_layout::MAX_SCALE);
         let [x, y, box_width, box_height] = spec.resolve_rect(viewport);
-        let rows = wrap_rows(draw, rows, box_width / scale - PADDING * 2.0);
+        // Their boxes are too low for a second line.
+        let single_line = matches!(
+            spec.id.as_str(),
+            overlay_layout::DPS | overlay_layout::EMERALDS
+        );
+        if !single_line {
+            rows = wrap_rows(draw, rows, box_width / scale - PADDING * 2.0);
+        }
 
         let [width, height] = content_size(draw, &rows);
+        if single_line {
+            scale = scale.min(box_width / (width + PADDING * 2.0));
+        }
         let width = ((width + PADDING * 2.0) * scale).min(box_width);
         let height = ((height + PADDING * 2.0) * scale).min(box_height);
         // Anchors go row by row through the 3×3 grid: 0, 1 and 2 are start, middle and end.
@@ -133,51 +178,183 @@ fn status_rows(view: &HudView) -> Vec<Row<'_>> {
         .into_iter()
         .filter_map(|(bar, color)| Some(Row::Bar(bar.as_ref()?, color)));
     let spell = view.spell.as_deref();
-    bars.chain(spell.map(|line| Row::Line(line, SPELL_TEXT)))
+    bars.chain(spell.map(|line| Row::line(line, SPELL_TEXT)))
         .collect()
 }
 
-/// What the overlay `id` shows; empty if it has nothing to show or isn't drawn here.
-fn overlay_rows<'a>(view: &'a HudView, id: &str) -> Vec<Row<'a>> {
-    // The view has one tracker line for both, and a lootrun's always starts with this.
-    let tracker = |lootrun: bool| {
-        view.tracker
+/// What the overlay `id` shows; empty if it has nothing to show or isn't known.
+fn overlay_rows<'a>(view: &'a HudView, extras: &HudExtras<'a>, id: &str) -> Vec<Row<'a>> {
+    match id {
+        overlay_layout::STATUS => status_rows(view),
+        overlay_layout::QUEST => quest_rows(view),
+        overlay_layout::LOOTRUN => {
+            let chests = chest_line(extras).map(|line| Row::line(line, BADGE_TEXT));
+            tracker_row(view, true).into_iter().chain(chests).collect()
+        }
+        overlay_layout::RAID => tracker_row(view, false).into_iter().collect(),
+        overlay_layout::BUFFS => buff_rows(view),
+        overlay_layout::DPS => combat_line(extras)
+            .map(|line| Row::line(line, SPELL_TEXT))
+            .into_iter()
+            .collect(),
+        overlay_layout::EMERALDS => emerald_line(extras)
+            .map(|line| Row::line(line, BADGE_TEXT))
+            .into_iter()
+            .collect(),
+        // There is no map to draw here yet: its box says where the player is.
+        overlay_layout::MINIMAP => location_rows(extras),
+        _ => Vec::new(),
+    }
+}
+
+/// The view has one tracker line for both, and a lootrun's always starts with "Lootrun ".
+fn tracker_row(view: &HudView, lootrun: bool) -> Option<Row<'_>> {
+    view.tracker
+        .as_deref()
+        .filter(|line| line.starts_with("Lootrun ") == lootrun)
+        .map(|line| Row::line(line, TRACKER_TEXT))
+}
+
+/// The world and quest, the quest's next step and where it is, and the mini-quest's count.
+fn quest_rows(view: &HudView) -> Vec<Row<'_>> {
+    let mut rows = Vec::new();
+    rows.extend(
+        view.badge
             .as_deref()
-            .filter(|line| line.starts_with("Lootrun ") == lootrun)
-            .map(|line| Row::Line(line, TRACKER_TEXT))
+            .map(|line| Row::line(line, BADGE_TEXT)),
+    );
+    if let Some(quest) = &view.quest {
+        if !quest.objective.is_empty() {
+            rows.push(Row::line(quest.objective.as_str(), TEXT));
+        }
+        if let Some(at) = quest.coords {
+            let line = match at.y {
+                Some(y) => format!("Compass {}, {y}, {}", at.x, at.z),
+                None => format!("Compass {}, {}", at.x, at.z),
+            };
+            rows.push(Row::line(line, TRACKER_TEXT));
+        }
+    }
+    if let Some(mini) = &view.mini_quest {
+        let space = if mini.target.is_empty() { "" } else { " " };
+        let line = format!(
+            "{}{space}{} {}/{}",
+            mini.action, mini.target, mini.current, mini.required
+        );
+        rows.push(Row::line(line, SPELL_TEXT));
+    }
+    rows
+}
+
+/// The powder and awakened charges, and the sprint or breath meter.
+fn buff_rows(view: &HudView) -> Vec<Row<'_>> {
+    let mut rows = Vec::new();
+    if let Some(powder) = view.powder
+        && let Some(element) = powder.element
+    {
+        let name = match element {
+            Element::Air => "Air",
+            Element::Earth => "Earth",
+            Element::Fire => "Fire",
+            Element::Thunder => "Thunder",
+            Element::Water => "Water",
+        };
+        let line = format!("{name} charge {}%", powder.percent);
+        rows.push(Row::line(line, SPELL_TEXT));
+    }
+    if let Some(awakened) = view.awakened {
+        let progress = awakened.progress;
+        let line = format!("Awakened {}/{}", progress.current, progress.max);
+        rows.push(Row::line(line, BADGE_TEXT));
+    }
+    if let Some(meter) = view.meter {
+        let name = match meter.kind {
+            MeterKind::Sprint => "Sprint",
+            MeterKind::Breath => "Breath",
+            MeterKind::Either => "Meter",
+        };
+        let line = format!("{name} {}/{}", meter.gauge.current, meter.gauge.max);
+        rows.push(Row::line(line, TRACKER_TEXT));
+    }
+    rows
+}
+
+/// The territory, the guild that holds it, and the chat tab.
+fn location_rows<'a>(extras: &HudExtras<'a>) -> Vec<Row<'a>> {
+    let mut rows = Vec::new();
+    rows.extend(extras.territory.map(|line| Row::line(line, TEXT)));
+    rows.extend(
+        extras
+            .territory_guild
+            .map(|line| Row::line(line, BADGE_TEXT)),
+    );
+    let tab = extras.active_chat_tab;
+    rows.extend(tab.map(|tab| Row::line(format!("Chat: {tab}"), TRACKER_TEXT)));
+    rows
+}
+
+fn combat_line(extras: &HudExtras<'_>) -> Option<String> {
+    match (extras.dps, extras.hps) {
+        (Some(dps), Some(hps)) => Some(format!("DPS {dps} | HPS {hps}")),
+        (Some(dps), None) => Some(format!("DPS {dps}")),
+        (None, Some(hps)) => Some(format!("HPS {hps}")),
+        (None, None) => None,
+    }
+}
+
+fn emerald_line<'a>(extras: &HudExtras<'a>) -> Option<Cow<'a, str>> {
+    let held = extras.emeralds_compact;
+    let Some(rate) = extras.emeralds_per_hour else {
+        return held.map(Cow::Borrowed);
     };
-    let row = match id {
-        overlay_layout::STATUS => return status_rows(view),
-        overlay_layout::QUEST => view
-            .badge
-            .as_deref()
-            .map(|line| Row::Line(line, BADGE_TEXT)),
-        overlay_layout::LOOTRUN => tracker(true),
-        overlay_layout::RAID => tracker(false),
-        _ => None,
-    };
-    row.into_iter().collect()
+    let unit = if rate.ends_with("/h") { "" } else { "/h" };
+    Some(match held {
+        Some(held) => format!("{held} | {rate}{unit}").into(),
+        None => format!("{rate}{unit}").into(),
+    })
+}
+
+fn chest_line(extras: &HudExtras<'_>) -> Option<String> {
+    match (extras.total_chests, extras.chest_dry_streak) {
+        (Some(total), Some(dry)) => Some(format!("Chests {total} | Dry {dry}")),
+        (Some(total), None) => Some(format!("Chests {total}")),
+        (None, Some(dry)) => Some(format!("Dry {dry}")),
+        (None, None) => None,
+    }
 }
 
 /// Breaks lines wider than `room` at spaces. A single word that is too wide stays whole.
 fn wrap_rows<'a>(draw: &dyn DrawContext, rows: Vec<Row<'a>>, room: f32) -> Vec<Row<'a>> {
     let mut wrapped = Vec::with_capacity(rows.len());
     for row in rows {
-        let Row::Line(line, color) = row else {
-            wrapped.push(row);
-            continue;
+        let (text, color) = match row {
+            Row::Line(Cow::Borrowed(text), color) => (text, color),
+            // An owned line is only copied when it has to be broken.
+            Row::Line(Cow::Owned(text), color) if draw.text_width(&text) > room => {
+                let pieces = wrap_rows(draw, vec![Row::line(text.as_str(), color)], room);
+                // Lines only, so nothing keeps borrowing `text`.
+                wrapped.extend(pieces.into_iter().filter_map(|piece| match piece {
+                    Row::Line(line, color) => Some(Row::line(line.into_owned(), color)),
+                    Row::Bar(..) => None,
+                }));
+                continue;
+            }
+            row => {
+                wrapped.push(row);
+                continue;
+            }
         };
         // `end` is the last break that fits in the row begun at `start`.
         let (mut start, mut end) = (0, 0);
-        let breaks = line.match_indices(' ').map(|(at, _)| at);
-        for at in breaks.chain([line.len()]) {
-            if end > start && draw.text_width(&line[start..at]) > room {
-                wrapped.push(Row::Line(&line[start..end], color));
+        let breaks = text.match_indices(' ').map(|(at, _)| at);
+        for at in breaks.chain([text.len()]) {
+            if end > start && draw.text_width(&text[start..at]) > room {
+                wrapped.push(Row::line(&text[start..end], color));
                 start = end + 1;
             }
             end = at;
         }
-        wrapped.push(Row::Line(&line[start..], color));
+        wrapped.push(Row::line(&text[start..], color));
     }
     wrapped
 }
@@ -207,7 +384,7 @@ fn draw_panel(
     for row in rows {
         match *row {
             Row::Bar(bar, color) => draw_bar(draw, bar, [x, y], color, scale, opacity),
-            Row::Line(line, color) => {
+            Row::Line(ref line, color) => {
                 draw.text_scaled(line, [x, y + scale], fade(color, opacity), true, scale);
             }
         }
@@ -248,7 +425,9 @@ mod tests {
     use mod_api::GuiClipRefusal;
 
     use super::*;
+    use crate::core::actionbar::{Awakened, Gauge, Meter, PowderCharge};
     use crate::core::overlay_layout::{Anchor, default_layout};
+    use crate::core::quests::{MiniQuestProgress, TrackedQuest};
 
     /// Keeps what was drawn; every character is 6 pixels wide.
     struct Recorder {
@@ -480,9 +659,10 @@ mod tests {
     fn long_lines_wrap_at_spaces() {
         let recorder = Recorder::default();
         let wrap = |text: &'static str| -> Vec<&str> {
-            let rows = wrap_rows(&recorder, vec![Row::Line(text, TEXT)], 60.0);
+            let rows = wrap_rows(&recorder, vec![Row::line(text, TEXT)], 60.0);
             let lines = rows.into_iter().map(|row| match row {
-                Row::Line(line, _) => line,
+                Row::Line(Cow::Borrowed(line), _) => line,
+                Row::Line(Cow::Owned(_), _) => unreachable!(),
                 Row::Bar(..) => unreachable!(),
             });
             lines.collect()
@@ -491,5 +671,145 @@ mod tests {
         assert_eq!(wrap("exactly 10"), ["exactly 10"]);
         assert_eq!(wrap("one two three four"), ["one two", "three four"]);
         assert_eq!(wrap("a unbreakableword é"), ["a", "unbreakableword", "é"]);
+        let owned = Row::line("one two three four".to_owned(), TEXT);
+        assert_eq!(wrap_rows(&recorder, vec![owned], 60.0).len(), 2);
+    }
+
+    fn extras() -> HudExtras<'static> {
+        HudExtras {
+            territory: Some("Ragni"),
+            territory_guild: Some("Titans"),
+            emeralds_compact: Some("12le 3eb"),
+            emeralds_per_hour: Some("4le"),
+            dps: Some(12_345),
+            hps: Some(678),
+            chest_dry_streak: Some(7),
+            total_chests: Some(42),
+            active_chat_tab: Some("Guild"),
+        }
+    }
+
+    fn rich_view() -> HudView {
+        HudView {
+            quest: Some(TrackedQuest::new("Q", "Go to [10, 64, -20]")),
+            mini_quest: MiniQuestProgress::parse("Slay 25/50 Zombies"),
+            powder: Some(PowderCharge {
+                element: Some(Element::Fire),
+                percent: 80,
+            }),
+            awakened: Some(Awakened {
+                set: 0,
+                progress: Gauge {
+                    current: 10,
+                    max: 22,
+                },
+            }),
+            meter: Some(Meter {
+                kind: MeterKind::Sprint,
+                gauge: Gauge {
+                    current: 20,
+                    max: 25,
+                },
+            }),
+            ..full_view("Lootrun 3/10")
+        }
+    }
+
+    /// The lines of the overlay `id` alone, in a box large enough not to wrap them.
+    fn lines(view: &HudView, extras: &HudExtras<'_>, id: &str) -> Vec<String> {
+        let spec = OverlaySpec::new(id, Anchor::TopLeft, [0.0; 2], [400.0, 200.0]);
+        let mut recorder = Recorder::default();
+        draw_with_layout_extras(&mut recorder, view, &[spec], extras);
+        assert_eq!(recorder.clips, 0);
+        recorder.texts.into_iter().map(|(text, _)| text).collect()
+    }
+
+    #[test]
+    fn every_overlay_shows_its_data() {
+        let (view, extras) = (rich_view(), extras());
+        let shows = |id| lines(&view, &extras, id);
+        assert_eq!(shows(overlay_layout::STATUS), ["50/100", "50/100", "R-L-?"]);
+        assert_eq!(
+            shows(overlay_layout::QUEST),
+            [
+                "WC12 | A quest with quite a long name",
+                "Go to [10, 64, -20]",
+                "Compass 10, 64, -20",
+                "Slay Zombies 25/50",
+            ]
+        );
+        assert_eq!(
+            shows(overlay_layout::LOOTRUN),
+            ["Lootrun 3/10", "Chests 42 | Dry 7"]
+        );
+        assert!(shows(overlay_layout::RAID).is_empty());
+        assert_eq!(
+            shows(overlay_layout::BUFFS),
+            ["Fire charge 80%", "Awakened 10/22", "Sprint 20/25"]
+        );
+        assert_eq!(shows(overlay_layout::DPS), ["DPS 12345 | HPS 678"]);
+        assert_eq!(shows(overlay_layout::EMERALDS), ["12le 3eb | 4le/h"]);
+        assert_eq!(
+            shows(overlay_layout::MINIMAP),
+            ["Ragni", "Titans", "Chat: Guild"]
+        );
+        assert!(shows("custom").is_empty());
+    }
+
+    #[test]
+    fn default_extras_add_nothing() {
+        let (view, none) = (rich_view(), HudExtras::default());
+        for id in [
+            overlay_layout::DPS,
+            overlay_layout::EMERALDS,
+            overlay_layout::MINIMAP,
+        ] {
+            assert!(lines(&view, &none, id).is_empty(), "{id}");
+        }
+        assert_eq!(
+            lines(&view, &none, overlay_layout::LOOTRUN),
+            ["Lootrun 3/10"]
+        );
+        for spec in default_layout() {
+            let empty = lines(&HudView::default(), &none, &spec.id);
+            assert!(empty.is_empty(), "{}", spec.id);
+        }
+    }
+
+    #[test]
+    fn partial_extras_show_what_they_have() {
+        let view = HudView::default();
+        let one = HudExtras {
+            hps: Some(5),
+            emeralds_per_hour: Some("3eb/h"),
+            total_chests: Some(2),
+            ..HudExtras::default()
+        };
+        assert_eq!(lines(&view, &one, overlay_layout::DPS), ["HPS 5"]);
+        assert_eq!(lines(&view, &one, overlay_layout::EMERALDS), ["3eb/h"]);
+        assert_eq!(lines(&view, &one, overlay_layout::LOOTRUN), ["Chests 2"]);
+    }
+
+    #[test]
+    fn extras_stay_in_the_default_boxes() {
+        let layout = default_layout();
+        let mut recorder = Recorder::default();
+        let extras = HudExtras {
+            dps: Some(u64::MAX),
+            ..extras()
+        };
+        draw_with_layout_extras(&mut recorder, &rich_view(), &layout, &extras);
+        // Every overlay but the raid's, as the tracker is a lootrun.
+        let shown = layout.iter().filter(|spec| spec.id != overlay_layout::RAID);
+        let panels = recorder.panels();
+        assert_eq!(panels.len(), layout.len() - 1);
+        for (panel, spec) in panels.iter().zip(shown) {
+            let [x, y, w, h] = spec.resolve_rect(recorder.size);
+            let area = [x.floor(), y.floor(), w + 1.0, h + 1.0];
+            assert!(holds(area, *panel), "{}: {panel:?}", spec.id);
+        }
+        // The single lines are shrunk, not wrapped.
+        let dps = format!("DPS {} | HPS 678", u64::MAX);
+        assert!(recorder.texts.iter().any(|(text, _)| *text == dps));
     }
 }
