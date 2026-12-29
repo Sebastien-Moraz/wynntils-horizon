@@ -95,6 +95,9 @@ impl Waypoint {
     }
 }
 
+/// Custom waypoints with similar names this close to each other, in blocks, are one place.
+const SAME_PLACE_BLOCKS: f64 = 8.0;
+
 /// Every waypoint the player can currently see.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WaypointStore {
@@ -106,13 +109,21 @@ pub struct WaypointStore {
 }
 
 impl WaypointStore {
-    /// Adds a custom waypoint, in place of the one with the same name (ignoring case) if any.
+    /// Adds a custom waypoint, in place of the one with the same name (ignoring case) if any,
+    /// else of one with a similar name within [`SAME_PLACE_BLOCKS`].
     pub fn add_custom(&mut self, wp: Waypoint) {
-        match self
+        let index = self
             .custom
-            .iter_mut()
-            .find(|old| same_name(&old.name, &wp.name))
-        {
+            .iter()
+            .position(|old| same_name(&old.name, &wp.name))
+            .or_else(|| {
+                self.custom.iter().position(|old| {
+                    similar_name(&old.name, &wp.name)
+                        && old.distance_to(f64::from(wp.x), f64::from(wp.y), f64::from(wp.z))
+                            <= SAME_PLACE_BLOCKS
+                })
+            });
+        match index.and_then(|index| self.custom.get_mut(index)) {
             Some(old) => *old = wp,
             None => self.custom.push(wp),
         }
@@ -161,6 +172,30 @@ impl WaypointStore {
 
 fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
+}
+
+/// Whether two names differ only by a number, as `Farm 1` and `farm 2` do, or were both made up
+/// by the mod.
+fn similar_name(a: &str, b: &str) -> bool {
+    (is_generated_name(a) && is_generated_name(b))
+        || same_name(without_number(a), without_number(b))
+}
+
+/// `name` without a number after its last space.
+fn without_number(name: &str) -> &str {
+    match name.rsplit_once(' ') {
+        Some((base, number)) if number.parse::<u32>().is_ok() => base,
+        _ => name,
+    }
+}
+
+/// Whether `name` is one the map (`Waypoint 3`) or the chat (`Chat 10, -20`) gives.
+fn is_generated_name(name: &str) -> bool {
+    let chat = name
+        .strip_prefix("Chat ")
+        .and_then(|rest| rest.split_once(", "))
+        .is_some_and(|(x, z)| x.parse::<i32>().is_ok() && z.parse::<i32>().is_ok());
+    chat || same_name(without_number(name), "Waypoint")
 }
 
 /// Wynncraft's major cities.
@@ -259,6 +294,39 @@ mod tests {
         assert_eq!(names(&store.custom), ["BANK", "élan"]);
         assert_eq!(store.custom[0].x, 3);
         assert_eq!(store.custom[1].x, 4);
+    }
+
+    fn at(name: &str, x: i32, z: i32) -> Waypoint {
+        Waypoint::new(name, x, 64, z, WaypointKind::Custom)
+    }
+
+    #[test]
+    fn adding_again_at_the_same_place_does_not_stack() {
+        let mut store = WaypointStore::default();
+        store.add_custom(at("Waypoint 1", -3393, -3164));
+        store.add_custom(at("Waypoint 2", -3393, -3164));
+        store.add_custom(at("Chat -3391, -3162", -3391, -3162));
+        assert_eq!(names(&store.custom), ["Chat -3391, -3162"]);
+
+        store.add_custom(at("Farm 1", 0, 0));
+        store.add_custom(at("farm 2", 8, 0));
+        assert_eq!(names(&store.custom), ["Chat -3391, -3162", "farm 2"]);
+    }
+
+    #[test]
+    fn distinct_or_distant_waypoints_are_kept() {
+        let mut store = WaypointStore::default();
+        store.add_custom(at("Waypoint 1", 0, 0));
+        store.add_custom(at("Waypoint 2", 9, 0));
+        store.add_custom(at("Bank", 0, 0));
+        store.add_custom(at("Mine", 0, 0));
+        store.add_custom(at("T1", 100, 0));
+        store.add_custom(at("T2", 100, 0));
+        store.add_custom(Waypoint {
+            y: 90,
+            ..at("Waypoint 3", 0, 0)
+        });
+        assert_eq!(store.custom.len(), 7);
     }
 
     #[test]
