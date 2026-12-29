@@ -727,7 +727,7 @@ fn parse_trailing_value(line: &str) -> Option<(String, StatValue)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::text_strip::strip_codes;
+    use crate::core::text_strip::{live_dump, strip_codes};
 
     const NO_LORE: [&str; 0] = [];
 
@@ -1167,5 +1167,34 @@ mod tests {
             let item = parse("Thing", &["Rare Item", line]).unwrap();
             assert_eq!(item.stats, [], "{line}");
         }
+    }
+
+    #[test]
+    fn live_guardian() {
+        let name = live_dump::value("held_item.name").unwrap();
+        let item = parse(&name, &live_dump::lore()).unwrap();
+        assert_eq!(item.name, "Guardian");
+        assert_eq!(item.rarity, Rarity::Mythic);
+        assert_eq!(item.kind, ItemKind::Weapon);
+        assert_eq!(item.combat_level, Some(93));
+        assert_eq!(item.class_req.as_deref(), Some("Warrior/Knight"));
+        assert_eq!(item.attack_speed, Some(AttackSpeed::Normal));
+        assert!(item.identified);
+        use StatUnit::{Per5s, Percent, Raw};
+        let expected = [
+            ("Defence", 20, Raw),
+            ("Thorns", 12, Percent),
+            ("Mana Regen", 8, Per5s),
+            ("Health", 5760, Raw),
+            ("Health Regen", 900, Raw),
+            ("Earth Defence", 23, Percent),
+            ("Water Defence", 10, Percent),
+            ("Fire Defence", 13, Percent),
+        ];
+        let expected: Vec<_> = (17..)
+            .zip(expected)
+            .map(|(line, (name, value, unit))| stat(name, value, unit, 0, line))
+            .collect();
+        assert_eq!(item.stats, expected);
     }
 }

@@ -105,6 +105,7 @@ fn labelled(lines: &[String], labels: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::text_strip::live_dump;
 
     #[test]
     fn tracked_quest_with_wrapped_name() {
@@ -170,5 +171,23 @@ mod tests {
     fn a_label_does_not_take_the_next_header() {
         assert_eq!(parse(&["Event:", "Party: [Lv. 3]"]).event, None);
         assert_eq!(parse(&["Event:"]).event, None);
+    }
+
+    #[test]
+    fn live_capture_has_objectives_but_nothing_tracked() {
+        let lines = live_dump::sidebar();
+        assert_eq!(lines.len(), 6);
+        assert_eq!(parse(&lines), Sidebar::default());
+    }
+
+    #[test]
+    fn spacers_and_objective_headers_end_the_tracked_section() {
+        let live = live_dump::sidebar();
+        for end in [&live[0], &live[1], &live[3], &live[4]] {
+            let quest = parse(&["Tracked Quest:", "The Envoy", "Talk", end, "Other"])
+                .quest
+                .unwrap();
+            assert_eq!(quest.task, "Talk", "{end}");
+        }
     }
 }

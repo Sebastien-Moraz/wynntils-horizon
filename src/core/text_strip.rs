@@ -40,6 +40,41 @@ pub fn clean(text: &str) -> String {
     out
 }
 
+/// Reads values of the live capture kept in `tests/fixtures`, for the parsers' tests.
+#[cfg(test)]
+pub(crate) mod live_dump {
+    const DUMP: &str = include_str!("../../tests/fixtures/wynncraft_dump_2026_12_29.txt");
+
+    /// The value of `key`, with its `\u{XXXX}` escapes decoded.
+    pub(crate) fn value(key: &str) -> Option<String> {
+        let literal = DUMP.lines().find_map(|line| {
+            let (found, literal) = line.split_once(": \"")?;
+            (found == key).then(|| literal.strip_suffix('"'))?
+        })?;
+        let mut parts = literal.split("\\u{");
+        let mut out = parts.next()?.to_owned();
+        for part in parts {
+            let (code, rest) = part.split_once('}')?;
+            out.push(char::from_u32(u32::from_str_radix(code, 16).ok()?)?);
+            out.push_str(rest);
+        }
+        Some(out)
+    }
+
+    /// The held item's lore. Lines the capture didn't keep are empty.
+    pub(crate) fn lore() -> Vec<String> {
+        (0..=24)
+            .map(|i| value(&format!("held_item.lore[{i}]")).unwrap_or_default())
+            .collect()
+    }
+
+    pub(crate) fn sidebar() -> Vec<String> {
+        (0..)
+            .map_while(|i| value(&format!("sidebar[{i}]")))
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

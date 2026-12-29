@@ -541,4 +541,22 @@ mod tests {
         assert_eq!(format_timestamp(86_400), "00:00:00");
         assert_eq!(format_timestamp(1_700_000_000), "22:13:20");
     }
+
+    #[test]
+    fn live_glyph_prefixes_are_stripped() {
+        let first = "\u{CFFFC}\u{E008}\u{CFFFF}\u{E002}\u{CFFFE} ";
+        let continued = "\u{CFFFC}\u{E001}\u{D0006} ";
+        for (prefix, text) in [
+            (
+                first,
+                "The Rogue Wyrmling World Event starts in 1m 20s! (280 blocks away) Click to track",
+            ),
+            (first, "The Rogue Wyrmling World Event starts in 1m 20s!"),
+            (continued, "(280 blocks away) Click to track"),
+        ] {
+            let message = ChatMessage::new(&format!("{prefix}{text}"), 0);
+            assert_eq!(message.cleaned, text);
+            assert_eq!(message.channel, ChatChannel::General);
+        }
+    }
 }

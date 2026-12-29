@@ -333,6 +333,8 @@ pub fn overall_roll(rolls: &[StatRoll]) -> Option<(f32, RollQuality)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::items;
+    use crate::core::text_strip::live_dump;
 
     /// Items by name, as the API used to answer.
     const BY_NAME: &str = r#"{
@@ -634,5 +636,27 @@ mod tests {
         assert_eq!(overall_roll(&rolls), Some((75.0, RollQuality::Average)));
         assert_eq!(overall_roll(&rolls[2..]), None);
         assert_eq!(overall_roll(&[]), None);
+    }
+
+    #[test]
+    fn live_stat_names_are_the_canonical_ones() {
+        let name = live_dump::value("held_item.name").unwrap();
+        let item = items::parse(&name, &live_dump::lore()).unwrap();
+        let keys = [
+            "rawDefence",
+            "thorns",
+            "manaRegen",
+            "rawHealth",
+            "healthRegenRaw",
+            "earthDefence",
+            "waterDefence",
+            "fireDefence",
+        ];
+        assert_eq!(item.stats.len(), keys.len());
+        for (stat, key) in item.stats.iter().zip(keys) {
+            // Tooltips give raw health regeneration the percentage's label.
+            let shown = canonical_stat_name(key);
+            assert_eq!(stat.name, shown.trim_start_matches("Raw "));
+        }
     }
 }

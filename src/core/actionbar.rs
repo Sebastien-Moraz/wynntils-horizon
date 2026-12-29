@@ -73,7 +73,7 @@ pub fn parse(raw: &str) -> ActionBar {
     ActionBar {
         health: glyph_health.or(text_health),
         mana: glyph_mana.or(text_mana),
-        coordinates: coordinates(&text),
+        coordinates: glyph_coordinates(&glyphs).or_else(|| coordinates(&text)),
         spell: glyph_spell(&glyphs).or_else(|| text_spell(&text)),
     }
 }
@@ -133,6 +133,34 @@ fn glyph_gauges(text: &str) -> (Option<Gauge>, Option<Gauge>) {
         }
     }
     (health, mana)
+}
+
+/// `x DIRECTION z` in the coordinates banner: digits from U+E020 and letters from U+E000, with
+/// U+E063 as the minus sign and U+E061 between the fields, from U+E060 to U+E064.
+fn glyph_coordinates(text: &str) -> Option<Coordinates> {
+    let (_, banner) = text.split_once('\u{E060}')?;
+    let (banner, _) = banner.split_once('\u{E064}')?;
+    let decoded: String = banner
+        .chars()
+        .filter(|&c| spacing(c).is_none())
+        .map(|c| match u32::from(c) {
+            code @ 0xE000..=0xE019 => char::from_u32(code - 0xE000 + u32::from('A')),
+            code @ 0xE020..=0xE029 => char::from_u32(code - 0xE020 + u32::from('0')),
+            0xE061 => Some(' '),
+            0xE063 => Some('-'),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let mut words = decoded.split_whitespace();
+    let (x, facing, z) = (words.next()?, words.next()?, words.next()?);
+    if !is_compass(facing) || words.next().is_some() {
+        return None;
+    }
+    Some(Coordinates {
+        x: x.parse().ok()?,
+        y: None,
+        z: z.parse().ok()?,
+    })
 }
 
 /// Three click glyphs with arrows between them.
@@ -310,6 +338,7 @@ fn number(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::text_strip::live_dump;
 
     const L: Option<Click> = Some(Click::Left);
     const R: Option<Click> = Some(Click::Right);
@@ -492,5 +521,21 @@ mod tests {
             .fraction(),
             0.25
         );
+    }
+
+    #[test]
+    fn live_capture() {
+        let bar = parse(&live_dump::value("action_bar").unwrap());
+        assert_eq!(bar.health, gauge_of(22722, 22722));
+        assert_eq!(bar.mana, gauge_of(134, 134));
+        assert_eq!(
+            bar.coordinates,
+            Some(Coordinates {
+                x: -1718,
+                y: None,
+                z: -5536,
+            })
+        );
+        assert_eq!(bar.spell, None);
     }
 }

@@ -1,0 +1,29 @@
+# Live capture, play.wynncraft.net (EU7), 2026-12-29. Anonymized.
+# Values are Rust string literals, as `/wynn dump` writes them.
+# Only the lore lines below were kept from the capture; the others read as empty.
+
+action_bar: "\u{CFF8F}\u{0001}\u{E060}\u{CFFFF}\u{E061}\u{CFFFF}\u{E063}\u{CFFFF}\u{E021}\u{CFFFF}\u{E027}\u{CFFFF}\u{E021}\u{CFFFF}\u{E028}\u{CFFFF}\u{E061}\u{CFFFF}\u{E012}\u{CFFFF}\u{E016}\u{CFFFF}\u{E061}\u{CFFFF}\u{E063}\u{CFFFF}\u{E025}\u{CFFFF}\u{E025}\u{CFFFF}\u{E023}\u{CFFFF}\u{E026}\u{CFFFF}\u{E061}\u{CFFFF}\u{E064}\u{D000A}\u{D001C}\u{E089}\u{CFFBC}\u{E080}\u{CFFFF}\u{E081}\u{CFFFF}\u{E081}\u{CFFFF}\u{E081}\u{CFFFF}\u{E081}\u{CFFFF}\u{E081}\u{CFFFF}\u{E081}\u{CFFFF}\u{E081}\u{CFFFF}\u{E081}\u{CFFFF}\u{E082}\u{CFFA6}\u{CFF9C}\u{E029}\u{CFFC2}\u{E020}\u{CFFFF}\u{E021}\u{CFFFF}\u{E021}\u{CFFFF}\u{E021}\u{CFFFF}\u{E021}\u{CFFFF}\u{E021}\u{CFFFF}\u{E021}\u{CFFFF}\u{E021}\u{CFFFF}\u{E021}\u{CFFFF}\u{E022}\u{D0020}\u{D002C}\u{E011}\u{CFFFF}\u{E013}\u{CFFFF}\u{E014}\u{D0002}\u{E01F}\u{D0002}\u{E011}\u{CFFFF}\u{E013}\u{CFFFF}\u{E014}\u{CFFAB}\u{CFFA2}\u{E012}\u{CFFFF}\u{E012}\u{CFFFF}\u{E017}\u{CFFFF}\u{E012}\u{CFFFF}\u{E012}\u{D0002}\u{E01F}\u{D0002}\u{E012}\u{CFFFF}\u{E012}\u{CFFFF}\u{E017}\u{CFFFF}\u{E012}\u{CFFFF}\u{E012}\u{D0021}\u{CFF98}\u{E00A}\u{CFFFF}\u{CFF98}\u{CFFF4}\u{E090}\u{CFFF3}\u{CFFF9}\u{E001}\u{CFFFE}\u{E002}\u{CFFFE}\u{E000}\u{CFFF8}\u{CFFA7}\u{E114}\u{CFFA5}"
+boss_bar: "\u{00A7}7Lv. 85\u{00A7}f - \u{00A7}l\u{00A7}bForgotten Library\u{00A7}f - \u{00A7}758% XP"
+
+held_item.name: "\u{CF000}Guardian\u{CF000}"
+held_item.lore[1]: "\u{D0026}\u{E060}\u{CFFFF}\u{E03C}\u{CFFFF}\u{E048}\u{CFFFF}\u{E043}\u{CFFFF}\u{E037}\u{CFFFF}\u{E038}\u{CFFFF}\u{E032}\u{CFFFF}\u{E062}\u{CFFDC}\u{E00C}\u{E018}\u{E013}\u{E007}\u{E008}\u{E002}\u{D0002}\u{D0001}\u{E060}\u{CFFFF}\u{E042}\u{CFFFF}\u{E03F}\u{CFFFF}\u{E034}\u{CFFFF}\u{E030}\u{CFFFF}\u{E041}\u{CFFFF}\u{E062}\u{CFFE0}\u{E012}\u{E00F}\u{E004}\u{E000}\u{E011}\u{D0002}\u{D0001}"
+held_item.lore[4]: "563 DPS"
+held_item.lore[5]: "\u{E007} Normal (2.05 hits/s)"
+held_item.lore[6]: "\u{E003} 212-337"
+held_item.lore[13]: "\u{E006}\u{CFFFF} Class Type\u{CFFC4}\u{D0057}Warrior/Knight"
+held_item.lore[14]: "\u{E006}\u{CFFFF} Combat Level\u{CFFBB}\u{D008C}93"
+held_item.lore[17]: "\u{CFFFF}\u{E013}\u{D0001}\u{D0002}Defence\u{CFFD2}\u{D0086}+20 \u{CFFFC}"
+held_item.lore[18]: "Thorns\u{CFFE1}\u{D0074}+12% \u{E023}\u{CFFF7}\u{E005}"
+held_item.lore[19]: "Mana Regen\u{CFFCE}\u{D0070}+8/5s \u{E023}\u{CFFF7}\u{E012}"
+held_item.lore[20]: "Health\u{CFFE5}\u{D006D}+5,760 \u{E023}\u{CFFF7}\u{E015}"
+held_item.lore[21]: "Health Regen\u{CFFC8}\u{D0074}+900 \u{E023}\u{CFFF7}\u{E017}"
+held_item.lore[22]: "Earth Defence\u{CFFC1}\u{D0073}+23% \u{E023}\u{CFFF7}\u{E01C}"
+held_item.lore[23]: "Water Defence\u{CFFC0}\u{D0074}+10% \u{E023}\u{CFFF7}\u{E006}"
+held_item.lore[24]: "Fire Defence\u{CFFC8}\u{D0074}+13% \u{E023}\u{CFFF7}\u{E00B}"
+
+sidebar[0]: "\u{00C0}"
+sidebar[1]: "\u{2B51} Daily Objective:"
+sidebar[2]: "- Complete Raid: 0/1"
+sidebar[3]: "\u{00C0}\u{00C0}"
+sidebar[4]: "\u{2B51} Guild Obj: 0/5"
+sidebar[5]: "- Open T3+ Chests: 0/35"

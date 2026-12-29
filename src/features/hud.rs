@@ -9,6 +9,8 @@ pub const ELEMENT: &str = "wynntils_horizon:status";
 const PARENT: &str = "minecraft:hotbar";
 
 const MARGIN: f32 = 4.0;
+/// Clear of Horizon's FPS counter in the top left corner.
+const TOP_MARGIN: f32 = 18.0;
 const PADDING: f32 = 3.0;
 const BAR_WIDTH: f32 = 110.0;
 const BAR_HEIGHT: f32 = 11.0;
@@ -69,13 +71,13 @@ pub fn draw(draw: &mut dyn DrawContext, view: &HudView) {
     let room = (draw.size()[0] / 2.0 - MARGIN - PADDING * 2.0).max(BAR_WIDTH);
     let width = width.min(room);
 
-    let panel = [MARGIN, MARGIN, width + PADDING * 2.0, height];
+    let panel = [MARGIN, TOP_MARGIN, width + PADDING * 2.0, height];
     draw.fill(panel, BACKGROUND);
     if draw.push_clip(panel).is_err() {
         return;
     }
     let x = MARGIN + PADDING;
-    let mut y = MARGIN + PADDING;
+    let mut y = TOP_MARGIN + PADDING;
     for (bar, color) in bars {
         if let Some(bar) = bar {
             draw_bar(draw, bar, [x, y], color);
@@ -175,7 +177,7 @@ mod tests {
         };
         draw(&mut small, &badge("WC1".into()));
         draw(&mut wide, &badge("x".repeat(500)));
-        assert_eq!(small.fills[0].0, [4.0, 4.0, 116.0, 16.0]);
+        assert_eq!(small.fills[0].0, [4.0, 18.0, 116.0, 16.0]);
         assert_eq!(wide.fills[0].0[0] + wide.fills[0].0[2], 240.0);
     }
 }
