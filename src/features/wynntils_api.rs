@@ -3,9 +3,6 @@
 //!
 //! Nothing here is needed to play. While a file is missing or can't be fetched, the last good copy
 //! is used, however old, and without one the mod keeps to what it is built with.
-//!
-//! To be wired: [`WynntilsApi::tick`] on client ticks, [`WynntilsApi::on_http_response`] in
-//! `client_http_response`, and [`WynntilsApi::apply_to_state`] after either.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -315,7 +312,6 @@ impl Default for WynntilsApi {
     }
 }
 
-#[allow(dead_code)] // Only tests call it until it is wired in `sync.rs` and `lib.rs`.
 impl WynntilsApi {
     fn with_dir(dir: &Path) -> Self {
         Self {

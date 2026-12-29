@@ -51,7 +51,7 @@ Le dépôt officiel **Wynntils/Wynntils** est cloné en lecture seule dans `/hom
 - **Préserver le style (`StyledText`)** : ne pas réduire `mod_api::Text` en `.plain()` avant le parsing — Wynncraft 2.1+ réutilise les mêmes codepoints PUA entre polices (`font`) et sépare le lore (`tooltip/divider`) ou les menus/canaux par couleur, police et spacers (`U+D0000±n`).
 - **Ne pas re-parser les items chaque frame** : passer par un cache (`ItemCache`) plutôt que re-parser le lore dans `item_icon_draw` / `item_tooltip`.
 - **Conteneurs typés (`ContainerKind`)** : identifier Banque, CharacterBank, BlockBank, Bookshelf, MiscBucket, TradeMarket, LootChest, etc. via le titre stylé + slots, et brancher la recherche typée (`clé:valeur`, `sort:`) sur `&WynnItem`.
-- **Données externes** : ne pas dépendre des services privés Wynntils (Athena/Hades/CDN) sans accord — utiliser l'API publique Wynncraft v3 (paginée sous la limite 8 MiB de `http_get_with_limit`) et des fichiers locaux pour les poids.
+- **Données externes** : l'utilisateur autorise explicitement le CDN public de Wynntils (`cdn.wynntils.com/static/...`) et les caches publics d'Athena (`athena.wynntils.com/cache/get/...`), avec repli hors ligne sans erreur (copie disque, sinon données intégrées) et réponses limitées à 8 MiB par `http_get_with_limit`. Les autres services privés Wynntils (Hades, API Athena authentifiée) restent exclus sans accord ; les données officielles viennent de l'API publique Wynncraft v3.
 
 ## Documentation & suivi
 
