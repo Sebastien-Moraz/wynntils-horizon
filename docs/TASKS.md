@@ -60,6 +60,7 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
   - Téléchargement asynchrone des tuiles de la carte Wynncraft, décodage RGBA en thread de fond, upload GPU via `create_dynamic_texture_with` (Linear + ClampToEdge) et gestion stricte du budget texture (`dynamic_texture_budget()`).
 - [ ] **P3-5 — Écran Carte interactive (`screen_opening`)**
   - Écran plein écran zoom/pan à la souris (et manette via `screen_action_pre`), affichage joueur, POI, territoires, recherche et création de waypoint au clic.
+  - Fait : `/wynn map` (zoom/pan, joueur, POI, waypoint au clic droit). Reste : recherche, manette, chargement des territoires, validation en jeu.
 - [x] **P3-6 — Chemins de Lootrun 3D (`src/core/lootrun.rs`, `src/features/world_render.rs`)**
   - Format texte import/export, modèle de parcours + coffres, rendu `WorldLine` + balises de coffres en 3D.
 
@@ -80,8 +81,10 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 
 ## Phase 5 — Finitions, Éditeur d'overlays & Distribution
 
-- [ ] **P5-1 — Éditeur visuel d'overlays HUD**
+- [x] **P5-1 — Éditeur visuel d'overlays HUD**
   - Déplacement drag-and-drop, redimensionnement, ancrage et activation par widget.
+  - `/wynn hud edit` (`src/features/overlay_editor.rs`), disposition enregistrée dans `overlay_layout.toml`. Pas encore validé en jeu.
 - [ ] **P5-2 — Profils de configuration par personnage/classe**
+  - Fait : `/wynn profile list|save|<nom>` (`profiles.toml`). Reste : sélection automatique par personnage/classe.
 - [ ] **P5-3 — CI GitHub Actions** (`cargo test`, `clippy`, `fmt`, vérification build `.hmod`)
 - [ ] **P5-4 — Intégrations externes optionnelles** (WebSocket guilde/communauté via `websocket_open`)
