@@ -20,5 +20,6 @@ pub mod styled_text;
 pub mod tab_list;
 pub mod text_strip;
 pub mod trackers;
+pub mod trade_market;
 pub mod waypoints;
 pub mod wynn_detect;
