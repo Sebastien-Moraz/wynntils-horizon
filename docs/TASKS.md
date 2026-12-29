@@ -56,13 +56,17 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
   - Rendu `WorldBeam` + `WorldText` avec distance formatée et `WorldDepth`.
 - [x] **P3-3 — Intégration Minimap Horizon (`minimap_markers`)**
   - Exposition des waypoints et POIs actifs sur la minimap Horizon.
-- [ ] **P3-4 — Chargeur & cache de tuiles de carte + `DynamicTexture`**
+- [x] **P3-4 — Chargeur & cache de tuiles de carte + `DynamicTexture`**
   - Téléchargement asynchrone des tuiles de la carte Wynncraft, décodage RGBA en thread de fond, upload GPU via `create_dynamic_texture_with` (Linear + ClampToEdge) et gestion stricte du budget texture (`dynamic_texture_budget()`).
+  - `src/core/png_decode.rs` + `src/features/map_tile_loader.rs` : tuiles du rendu officiel `map.wynncraft.com` (cache disque `map_tiles/`), dessinées en fond de `/wynn map` et libérées à la fermeture. Pas encore validé en jeu.
 - [ ] **P3-5 — Écran Carte interactive (`screen_opening`)**
   - Écran plein écran zoom/pan à la souris (et manette via `screen_action_pre`), affichage joueur, POI, territoires, recherche et création de waypoint au clic.
   - Fait : `/wynn map` et touche `M` (zoom/pan, joueur, POI, waypoint au clic droit), recherche par nom ou `x, z`, territoires chargés depuis l'API publique (`src/features/territory_sync.rs`, `/wynn territory [refresh]`). Reste : manette, validation en jeu.
 - [x] **P3-6 — Chemins de Lootrun 3D (`src/core/lootrun.rs`, `src/features/world_render.rs`)**
   - Format texte import/export, modèle de parcours + coffres, rendu `WorldLine` + balises de coffres en 3D.
+  - Enregistreur en direct (`src/features/lootrun_manager.rs`) : `/wynn lootrun status|start|stop|save|load|list|clear|chest|delete`, parcours dans `lootruns/*.txt`. Pas encore validé en jeu.
+- [x] **P3-7 — Boussole de quête & découvertes (`src/features/quest_compass.rs`)**
+  - Waypoint automatique de l'objectif suivi, ligne de boussole sur le HUD (quête, sinon waypoint personnel le plus proche), découvertes lues dans le chat et les titres (`discoveries.toml`), `/wynn quests`, `/wynn discoveries`. Pas encore validé en jeu.
 
 ---
 
@@ -75,7 +79,10 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 - [x] **P4-3 — Tracker Lootrun & Raid (`src/core/trackers.rs`, `src/features/sync.rs`, `src/features/hud.rs`)**
   - Parsing scoreboard sidebar Lootrun/Raid et affichage synthétique sur le panneau HUD.
 - [x] **P4-4 — Helpers Trade Market**
-  - Filtres rapides, mise en évidence des offres dans l'infobulle et historique local des prix (`tm_prices.toml`, `/wynn tm`). Pas encore validé en jeu. Non fait : suivi des ventes.
+  - Filtres rapides, mise en évidence des offres dans l'infobulle et historique local des prix (`tm_prices.toml`, `/wynn tm`). Pas encore validé en jeu.
+  - Registre des ventes et achats lu dans le chat (`src/features/tm_sales.rs`, `tm_sales.toml`, `/wynn tm sales`). Formats de messages non vérifiés sur une capture réelle.
+- [x] **P4-5 — Guide des objets & partage (`src/features/item_guide.rs`)**
+  - `/wynn guide` (navigateur plein écran de la base d'objets), `/wynn share` (chaîne d'échange de l'objet tenu, affichée localement et copiable, jamais envoyée) et résumé local des objets partagés dans le chat. Pas encore validé en jeu.
 
 ---
 
@@ -86,5 +93,5 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
   - `/wynn hud edit` (`src/features/overlay_editor.rs`), disposition enregistrée dans `overlay_layout.toml`. Pas encore validé en jeu.
 - [x] **P5-2 — Profils de configuration par personnage/classe**
   - `/wynn profile list|save|<nom>` (`profiles.toml`), et chargement automatique du profil portant le nom de la classe à chaque changement de classe. Pas de sélection par nom de personnage. Pas encore validé en jeu.
-- [ ] **P5-3 — CI GitHub Actions** (`cargo test`, `clippy`, `fmt`, vérification build `.hmod`)
+- [x] **P5-3 — CI GitHub Actions** (`cargo test`, `clippy`, `fmt`, vérification build `.hmod`) : `.github/workflows/ci.yml`
 - [ ] **P5-4 — Intégrations externes optionnelles** (WebSocket guilde/communauté via `websocket_open`)
