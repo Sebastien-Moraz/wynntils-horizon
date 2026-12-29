@@ -59,9 +59,10 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 - [x] **P3-4 — Chargeur & cache de tuiles de carte + `DynamicTexture`**
   - Téléchargement asynchrone des tuiles de la carte Wynncraft, décodage RGBA en thread de fond, upload GPU via `create_dynamic_texture_with` (Linear + ClampToEdge) et gestion stricte du budget texture (`dynamic_texture_budget()`).
   - `src/core/png_decode.rs` + `src/features/map_tile_loader.rs` : tuiles du rendu officiel `map.wynncraft.com` (cache disque `map_tiles/`), dessinées en fond de `/wynn map` et libérées à la fermeture. Pas encore validé en jeu.
-- [ ] **P3-5 — Écran Carte interactive (`screen_opening`)**
+- [x] **P3-5 — Écran Carte interactive (`screen_opening`)**
   - Écran plein écran zoom/pan à la souris (et manette via `screen_action_pre`), affichage joueur, POI, territoires, recherche et création de waypoint au clic.
-  - Fait : `/wynn map` et touche `M` (zoom/pan, joueur, POI, waypoint au clic droit), recherche par nom ou `x, z`, territoires chargés depuis l'API publique (`src/features/territory_sync.rs`, `/wynn territory [refresh]`). Reste : manette, validation en jeu.
+  - Fait : `/wynn map` et touche `M` (zoom/pan, joueur, POI, waypoint au clic droit), recherche par nom ou `x, z`, territoires chargés depuis l'API publique (`src/features/territory_sync.rs`, `/wynn territory [refresh]`).
+  - Manette (`src/features/gamepad_nav.rs`, `screen_action_pre`) : carte (déplacement, zoom, waypoint sous le réticule), éditeur de HUD, guide des objets et menu. Pas encore validé en jeu.
 - [x] **P3-6 — Chemins de Lootrun 3D (`src/core/lootrun.rs`, `src/features/world_render.rs`)**
   - Format texte import/export, modèle de parcours + coffres, rendu `WorldLine` + balises de coffres en 3D.
   - Enregistreur en direct (`src/features/lootrun_manager.rs`) : `/wynn lootrun status|start|stop|save|load|list|clear|chest|delete`, parcours dans `lootruns/*.txt`. Pas encore validé en jeu.
@@ -94,4 +95,11 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 - [x] **P5-2 — Profils de configuration par personnage/classe**
   - `/wynn profile list|save|<nom>` (`profiles.toml`), et chargement automatique du profil portant le nom de la classe à chaque changement de classe. Pas de sélection par nom de personnage. Pas encore validé en jeu.
 - [x] **P5-3 — CI GitHub Actions** (`cargo test`, `clippy`, `fmt`, vérification build `.hmod`) : `.github/workflows/ci.yml`
-- [ ] **P5-4 — Intégrations externes optionnelles** (WebSocket guilde/communauté via `websocket_open`)
+- [x] **P5-4 — Intégrations externes optionnelles** (WebSocket guilde/communauté via `websocket_open`)
+  - `src/features/ws_sync.rs` : serveur compagnon choisi par le joueur, jamais ouvert ni rouvert tout seul (`/wynn ws connect <url>|disconnect|status`). Une fois connecté, envoie nom, monde, position, vie et mana toutes les 2 s, et affiche les membres du même monde sur la minimap et la carte. Pas encore validé en jeu.
+- [x] **P5-5 — Finitions Vague 6** (pas encore validées en jeu, formats de messages non vérifiés sur une capture réelle)
+  - Combat (`src/features/combat_qol.rs`) : vignettes de vie basse et de sort, blocage des potions de soin à partir de 95 % de vie, favoris protégés du jet (`/wynn fav add|remove|list`), rappel des objets de valeur laissés dans un coffre, chronomètre (`/wynn stopwatch start|stop|reset|toggle`).
+  - Chat (`src/features/chat_extras.rs`) : bombes (`/wynn bombs`), alertes de guerre (`/wynn alerts`), waypoint des dernières coordonnées du chat (`/wynn wp chat`), son à la mention du joueur.
+  - Inventaire (`src/features/inventory_extras.rs`) : barres de remplissage des bourses, de durabilité et de charges, pages de banque nommées (`/wynn bank name|clear|list`, pour le dernier stockage ouvert).
+  - Objets et métiers (`src/features/item_guess.rs`) : contenu possible des boîtes non identifiées, XP de métier de la session (`/wynn prof`).
+  - Menu (`src/features/wynn_menu.rs`) : `/wynn menu`, `/wynn config export|import <nom>`.
