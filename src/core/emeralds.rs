@@ -60,8 +60,8 @@ impl EmeraldAmount {
         }
     }
 
-    /// A short, rounded-down form for overlays: `1.5stx` from a stack up, else the two largest
-    /// units held, such as `12le 3eb`.
+    /// A short form for overlays: `1.5stx`, rounded down, from a stack up, else every unit held,
+    /// such as `12le 3eb 9e`.
     pub fn compact(self) -> String {
         if self.0 >= EMERALDS_PER_STX {
             let stx = self.0 / EMERALDS_PER_STX;
@@ -74,21 +74,16 @@ impl EmeraldAmount {
                 h => format!("{stx}.{h:02}stx"),
             };
         }
-        self.join_units(2)
+        self.full()
     }
 
     /// Every unit held, exactly: `1stx 2le 3eb 4e`. [`FromStr`] reads it back.
     pub fn full(self) -> String {
-        self.join_units(UNITS.len())
-    }
-
-    fn join_units(self, limit: usize) -> String {
         let parts = self.parts();
         let held: Vec<String> = [parts.stx, parts.le, parts.eb, parts.e]
             .into_iter()
             .zip(UNITS)
             .filter(|&(count, _)| count > 0)
-            .take(limit)
             .map(|(count, (unit, _))| format!("{count}{unit}"))
             .collect();
         if held.is_empty() {
@@ -255,6 +250,29 @@ fn pouch_amount(line: &str) -> Option<EmeraldAmount> {
     }
     let digits: String = number.chars().filter(char::is_ascii_digit).collect();
     digits.parse().ok().map(EmeraldAmount)
+}
+
+/// Tells what was gained between two readings of the emeralds carried.
+///
+/// The client's inventory is empty while it loads, at character selection and between worlds. A
+/// reading of zero is therefore never taken as the baseline, or the whole purse would count as a
+/// gain when it shows again. The price: what is earned right after spending everything only
+/// counts once it passes the last amount held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmeraldBaseline {
+    held: Option<u64>,
+}
+
+impl EmeraldBaseline {
+    /// Takes the emeralds carried now, pouches included, and returns the gain.
+    pub fn observe(&mut self, held: u64) -> u64 {
+        if held == 0 {
+            return 0;
+        }
+        let gained = held.saturating_sub(self.held.unwrap_or(held));
+        self.held = Some(held);
+        gained
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -449,9 +467,9 @@ mod tests {
         for (emeralds, compact, full) in [
             (0, "0e", "0e"),
             (63, "63e", "63e"),
-            (12 * 4096 + 3 * 64 + 9, "12le 3eb", "12le 3eb 9e"),
+            (12 * 4096 + 3 * 64 + 9, "12le 3eb 9e", "12le 3eb 9e"),
             (4096 + 1, "1le 1e", "1le 1e"),
-            (262_143, "63le 63eb", "63le 63eb 63e"),
+            (262_143, "63le 63eb 63e", "63le 63eb 63e"),
             (262_144, "1stx", "1stx"),
             (393_216, "1.5stx", "1stx 32le"),
             (272_630, "1.04stx", "1stx 2le 35eb 54e"),
@@ -462,6 +480,12 @@ mod tests {
             assert_eq!(amount.full(), full);
             assert_eq!(amount.to_string(), full);
         }
+    }
+
+    #[test]
+    fn compact_keeps_the_emerald_remainder() {
+        let held = EmeraldAmount(41 * 4096 + 3 * 64 + 21);
+        assert_eq!(held.compact(), "41le 3eb 21e");
     }
 
     #[test]
@@ -594,6 +618,27 @@ mod tests {
         tracker.record(EMERALDS, 1, secs(900));
         assert_eq!(tracker.total(EMERALDS), 2);
         assert_eq!(tracker.recent.len(), 1);
+    }
+
+    #[test]
+    fn an_emptied_inventory_is_not_a_gain() {
+        // 41le 3eb 21e, part of it in a pouch.
+        let pouch = pouch("Emerald Pouch [Tier 6]", &["§6§l163 840²"])
+            .unwrap()
+            .1;
+        let held = pouch + 4096 + 3 * 64 + 21;
+        assert_eq!(held, 41 * 4096 + 3 * 64 + 21);
+
+        let mut baseline = EmeraldBaseline::default();
+        let mut gained = 0;
+        // Loading, then five world changes, each emptying the inventory for a moment.
+        for reading in [0, held, 0, held, 0, held, 0, held, 0, held, 0, held] {
+            gained += baseline.observe(reading);
+        }
+        assert_eq!(gained, 0);
+        assert_eq!(baseline.observe(held + 70), 70);
+        assert_eq!(baseline.observe(held), 0);
+        assert_eq!(baseline.observe(held + 5), 5);
     }
 
     fn pouch(name: &str, lore: &[&str]) -> Option<(u8, u64)> {
