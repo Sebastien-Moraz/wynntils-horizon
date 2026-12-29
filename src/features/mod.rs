@@ -7,6 +7,7 @@ pub mod config_store;
 pub mod containers;
 pub mod dump;
 pub mod hud;
+pub mod overlay_editor;
 pub mod spell_cast;
 pub mod styled_text;
 pub mod sync;
