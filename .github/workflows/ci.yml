@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Must match `toolchain.rust` in the SDK's sdk.json for the build pinned in horizon-mod.toml.
+  # Bump it together with `[native] horizon`.
+  RUSTUP_TOOLCHAIN: "1.99.1"
+  # Revision of github.com/horizon-rust/horizon that provides `cargo horizon-mod`.
+  CARGO_HORIZON_MOD_REV: ec103f73863e7c82b0de8d8499a990bf75b0d7a1
+
+jobs:
+  check:
+    name: Build, fmt, clippy, test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+
+      - name: Cache cargo-horizon-mod
+        id: horizon-mod-cli
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/horizon-mod-cli
+          key: horizon-mod-cli-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.CARGO_HORIZON_MOD_REV }}
+
+      - name: Install cargo-horizon-mod
+        if: steps.horizon-mod-cli.outputs.cache-hit != 'true'
+        run: >-
+          cargo install --locked
+          --git https://github.com/horizon-rust/horizon
+          --rev "$CARGO_HORIZON_MOD_REV"
+          --root "$HOME/.cargo/horizon-mod-cli"
+          cargo-horizon-mod
+
+      - name: Add cargo-horizon-mod to PATH
+        run: echo "$HOME/.cargo/horizon-mod-cli/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Cargo registry, Horizon SDK and target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            .horizon
+            target
+          key: build-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ env.CARGO_HORIZON_MOD_REV }}-${{ hashFiles('horizon-mod.toml', 'Cargo.lock') }}
+
+      # Must stay the first cargo step: Cargo.toml has a path dependency into .horizon/sdk/, which
+      # only `cargo horizon-mod` fetches. Until then `cargo test`, `clippy` and even `fmt` fail.
+      - name: Fetch the Horizon SDK and build the .hmod
+        run: |
+          cargo horizon-mod build
+          test -s target/horizon-mod/wynntils_horizon.hmod
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
