@@ -22,6 +22,7 @@ pub mod spell_cast;
 pub mod state;
 pub mod styled_text;
 pub mod tab_list;
+pub mod territories;
 pub mod text_strip;
 pub mod trackers;
 pub mod trade_market;
