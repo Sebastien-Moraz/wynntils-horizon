@@ -3,14 +3,24 @@
 //! The camera and the layer filter come from [`crate::core::world_map`]. A screen pixel is a GUI
 //! pixel, the map is north up and covers the whole window.
 
+use std::cell::{Cell, RefCell};
+
 use mod_api::{DrawContext, Flow, ScreenView};
 
 use crate::core::map_tiles::{TileGrid, WorldRect as TileBounds};
+use crate::core::search::SearchBox;
 use crate::core::territories::{Territory, TerritoryIndex};
 use crate::core::waypoints::{Waypoint, WaypointKind, builtin_pois};
 use crate::core::world_map::{MapCamera, MapInput, MapLayer, PoiFilter, Viewport};
 
 pub const MOD_ID: &str = "wynntils_horizon";
+/// The key meant to open the map.
+#[allow(dead_code)] // For the key binding, which is not wired yet.
+pub const MAP_KEY: &str = "key.keyboard.m";
+
+/// GLFW's modifier bits.
+const CONTROL: u32 = 2;
+const ALT: u32 = 4;
 
 const LEFT_BUTTON: i32 = 0;
 const RIGHT_BUTTON: i32 = 1;
@@ -37,8 +47,117 @@ const OUTLINE: u32 = 0xFF00_0000;
 const TERRITORY_FILL_ALPHA: u32 = 0x4000_0000;
 const OPAQUE: u32 = 0xFF00_0000;
 
-const LEGEND: &str = "[Drag] Pan  [Scroll] Zoom  [Right-Click] Waypoint  [C] Center  \
+const HIGHLIGHT: u32 = 0xFFFF_D700;
+const DIMMED: u32 = 0xFF80_8080;
+
+const LEGEND: &str = "[Drag] Pan  [Scroll] Zoom  [Right-Click] Waypoint  [/] Search  [C] Center  \
                       [T] Territories  [P] POIs  [Esc] Close";
+
+/// The top of the row holding the search box and the buttons.
+const TOOLBAR_TOP: f32 = BAR_HEIGHT + 2.0;
+const TOOL_HEIGHT: f32 = 14.0;
+const SEARCH_RECT: [f32; 4] = [4.0, TOOLBAR_TOP, 180.0, TOOL_HEIGHT];
+const BUTTON_WIDTH: f32 = 16.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+    ZoomIn,
+    ZoomOut,
+    Center,
+    Territories,
+    Pois,
+}
+
+impl Button {
+    const ALL: [Self; 5] = [
+        Self::ZoomIn,
+        Self::ZoomOut,
+        Self::Center,
+        Self::Territories,
+        Self::Pois,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::ZoomIn => "+",
+            Self::ZoomOut => "-",
+            Self::Center => "C",
+            Self::Territories => "T",
+            Self::Pois => "P",
+        }
+    }
+
+    /// In a row right of the search box, in the order of [`Self::ALL`].
+    fn rect(self) -> [f32; 4] {
+        let left = SEARCH_RECT[0] + SEARCH_RECT[2] + 4.0;
+        let x = left + f32::from(self as u8) * (BUTTON_WIDTH + 2.0);
+        [x, TOOLBAR_TOP, BUTTON_WIDTH, TOOL_HEIGHT]
+    }
+}
+
+/// What the search box holds, read for what it asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Search<'a> {
+    /// Nothing: everything is shown as usual.
+    Off,
+    /// A place to jump to.
+    Coords(i32, i32),
+    /// Part of a name.
+    Name(&'a str),
+}
+
+impl<'a> Search<'a> {
+    fn parse(text: &'a str) -> Self {
+        let text = text.trim();
+        if text.is_empty() {
+            return Self::Off;
+        }
+        let mut parts = text
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|part| !part.is_empty())
+            .map(str::parse::<i32>);
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(Ok(x)), Some(Ok(z)), None) => Self::Coords(x, z),
+            _ => Self::Name(text),
+        }
+    }
+}
+
+/// How well `name` matches, ignoring ASCII case; the lower the better. 0 is the whole name, 1 its
+/// start and 2 any other part of it.
+fn match_quality(name: &str, needle: &str) -> Option<u8> {
+    let (name, needle) = (name.as_bytes(), needle.as_bytes());
+    if needle.is_empty() {
+        return None;
+    }
+    let at = name
+        .windows(needle.len())
+        .position(|part| part.eq_ignore_ascii_case(needle))?;
+    Some(match at {
+        0 if name.len() == needle.len() => 0,
+        0 => 1,
+        _ => 2,
+    })
+}
+
+/// Like [`match_quality`], with any match of the owning guild's name or tag after those of the
+/// territory's own name.
+fn territory_quality(territory: &Territory, needle: &str) -> Option<u8> {
+    match_quality(&territory.name, needle).or_else(|| {
+        [&territory.guild_name, &territory.guild_prefix]
+            .into_iter()
+            .filter_map(|name| match_quality(name, needle))
+            .min()
+            .map(|quality| quality + 3)
+    })
+}
+
+/// What could be searched when last drawn, for the Enter key, which is given none of it.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    waypoints: Vec<Waypoint>,
+    territories: TerritoryIndex,
+}
 
 /// What the screen asks its caller to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +174,13 @@ pub struct WorldMapScreen {
     pois: Vec<Waypoint>,
     /// Where the mouse dragging the map was last seen.
     drag_from: Option<[f32; 2]>,
+    search: SearchBox,
+    /// The player's `(x, z)` when last heard of, for the center button.
+    player: Cell<Option<(f64, f64)>>,
+    /// The key that focused the search box also types a character, which is not wanted. It
+    /// arrives before the next frame.
+    swallow_char: Cell<bool>,
+    snapshot: RefCell<Option<Snapshot>>,
 }
 
 impl Default for WorldMapScreen {
@@ -67,6 +193,10 @@ impl Default for WorldMapScreen {
             filter: PoiFilter::all(),
             pois: builtin_pois(),
             drag_from: None,
+            search: SearchBox::default(),
+            player: Cell::new(None),
+            swallow_char: Cell::new(false),
+            snapshot: RefCell::new(None),
         }
     }
 }
@@ -75,6 +205,8 @@ impl WorldMapScreen {
     /// Readies the map for opening: centered on the player if known, else where it was left.
     pub fn open_at(&mut self, player_pos: Option<[f64; 3]>) {
         self.drag_from = None;
+        self.clear_search();
+        self.player.set(player_pos.map(|[x, _, z]| (x, z)));
         if let Some([x, _, z]) = player_pos {
             self.camera.jump_to(x, z);
         }
@@ -116,17 +248,46 @@ impl WorldMapScreen {
     ) {
         let size = draw.size();
         let camera = self.camera_for(size);
+        self.swallow_char.set(false);
+        if let Some(([x, _, z], _)) = player {
+            self.player.set(Some((x, z)));
+        }
+        let search = Search::parse(self.search.text());
+        let needle = match search {
+            Search::Name(needle) => Some(needle),
+            _ => None,
+        };
+        if self.search.is_focused() || needle.is_some() {
+            self.take_snapshot(waypoints, territories);
+        }
         draw.fill([0.0, 0.0, size[0], size[1]], CANVAS);
         draw_grid(draw, &camera, size);
 
         let shows_territories = self.filter.is_shown(MapLayer::Territories);
-        if shows_territories {
-            // The index lists the smallest first, which goes on top.
-            for territory in territories.territories().iter().rev() {
-                draw_territory(draw, &camera, size, territory);
+        // The labels that waypoints' names must not cover.
+        let mut placed: Vec<[f32; 4]> = Vec::new();
+        let mut matched: Vec<&Territory> = Vec::new();
+        // The index lists the smallest first, which goes on top.
+        for territory in territories.territories().iter().rev() {
+            if needle.is_some_and(|needle| territory_quality(territory, needle).is_some()) {
+                matched.push(territory);
+            } else if shows_territories {
+                let style = if needle.is_some() {
+                    TerritoryStyle::Dimmed
+                } else {
+                    TerritoryStyle::Normal
+                };
+                draw_territory(draw, &camera, size, territory, style, &mut placed);
             }
         }
+        // Over the others, and the smallest named first.
+        for territory in matched.iter() {
+            let style = TerritoryStyle::Matched;
+            draw_territory(draw, &camera, size, territory, style, &mut placed);
+        }
 
+        let on_controls = over_controls(mouse, size);
+        let mouse_at = mouse;
         let mouse = [f64::from(mouse[0]), f64::from(mouse[1])];
         let mut hovered: Option<(f64, &Waypoint)> = None;
         let mut labels: Vec<(&Waypoint, [f32; 2])> = Vec::new();
@@ -135,18 +296,22 @@ impl WorldMapScreen {
                 camera.world_to_screen(f64::from(waypoint.x) + 0.5, f64::from(waypoint.z) + 0.5);
             let distance = (x - mouse[0]).hypot(y - mouse[1]);
             // At the same distance, the one drawn last is on top.
-            if distance <= hovered.map_or(ICON_REACH, |(closest, _)| closest) {
+            if !on_controls && distance <= hovered.map_or(ICON_REACH, |(closest, _)| closest) {
                 hovered = Some((distance, waypoint));
             }
             let (x, y) = (x as f32, y as f32);
             if x < 0.0 || y < 0.0 || x > size[0] || y > size[1] {
                 continue;
             }
+            if needle.is_some() {
+                draw.fill([x - 5.0, y - 5.0, 10.0, 10.0], HIGHLIGHT);
+            }
             draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], OUTLINE);
             draw.fill([x - 2.0, y - 2.0, 4.0, 4.0], waypoint.color);
             labels.push((waypoint, [x + 5.0, y - 4.0]));
         }
-        draw_labels(draw, labels, hovered.map(|(_, waypoint)| waypoint));
+        let hovered = hovered.map(|(_, waypoint)| waypoint);
+        draw_labels(draw, labels, hovered, needle.is_some(), placed);
 
         if let Some(([x, _, z], yaw)) = player {
             let (x, y) = camera.world_to_screen(x, z);
@@ -156,20 +321,167 @@ impl WorldMapScreen {
         let (x, z) = camera.screen_to_world(mouse[0], mouse[1]);
         let (x, z) = (x.floor() as i32, z.floor() as i32);
         let mut info = format!("X: {x}  Z: {z}");
-        if let Some((_, waypoint)) = hovered {
+        let mut panel: Vec<String> = Vec::new();
+        if let Some(waypoint) = hovered {
             info += &format!("  |  {} ({}, {})", waypoint.name, waypoint.x, waypoint.z);
-        } else if let Some(territory) = territories.find_at(x, z).filter(|_| shows_territories) {
+            panel.push(waypoint.name.clone());
+            panel.push(format!("X: {}, Z: {}", waypoint.x, waypoint.z));
+            if let Some(([px, _, pz], _)) = player {
+                let distance = waypoint.horizontal_distance_to(px, pz);
+                panel.push(format!("Distance: {}", Waypoint::format_distance(distance)));
+            }
+        } else if let Some(territory) = territories.find_at(x, z).filter(|territory| {
+            shows_territories
+                || needle.is_some_and(|needle| territory_quality(territory, needle).is_some())
+        }) {
             info += &format!("  |  {}", territory.name);
-            if !territory.guild_name.is_empty() {
-                info += &format!(" - {} [{}]", territory.guild_name, territory.guild_prefix);
+            panel.push(territory.name.clone());
+            if territory.guild_name.is_empty() {
+                panel.push("Unclaimed".to_owned());
+            } else {
+                let guild = format!("{} [{}]", territory.guild_name, territory.guild_prefix);
+                info += &format!(" - {guild}");
+                panel.push(guild);
             }
         }
         draw_bar(draw, 0.0, size[0], &info);
         draw_bar(draw, size[1] - BAR_HEIGHT, size[0], LEGEND);
+        self.draw_toolbar(draw);
+        if !on_controls {
+            draw_panel(draw, size, mouse_at, &panel);
+        }
+    }
+
+    fn draw_toolbar(&self, draw: &mut dyn DrawContext) {
+        let [x, y, width, height] = SEARCH_RECT;
+        let focused = self.search.is_focused();
+        let border = if focused { HIGHLIGHT } else { DIMMED };
+        draw.fill([x - 1.0, y - 1.0, width + 2.0, height + 2.0], border);
+        draw.fill(SEARCH_RECT, OUTLINE);
+        let text = self.search.text();
+        // The end of a long text is what shows, where it is typed.
+        let mut shown = text;
+        while draw.text_width(shown) > width - 8.0 {
+            let mut chars = shown.chars();
+            chars.next();
+            shown = chars.as_str();
+        }
+        if text.is_empty() && !focused {
+            draw.text("Search name or x, z", [x + 3.0, y + 3.0], DIMMED, false);
+        } else {
+            draw.text(shown, [x + 3.0, y + 3.0], TEXT, false);
+        }
+        if focused {
+            let before: String = text.chars().take(self.search.cursor()).collect();
+            let hidden = draw.text_width(text) - draw.text_width(shown);
+            let caret = (draw.text_width(&before) - hidden).max(0.0);
+            draw.fill([x + 3.0 + caret, y + 2.0, 1.0, height - 4.0], TEXT);
+        }
+
+        for button in Button::ALL {
+            let [x, y, width, height] = button.rect();
+            let on = match button {
+                Button::Territories => self.filter.is_shown(MapLayer::Territories),
+                Button::Pois => self.filter.is_shown(MapLayer::Cities),
+                _ => true,
+            };
+            draw.fill([x, y, width, height], BAR);
+            let label = button.label();
+            let at = [x + (width - draw.text_width(label)) / 2.0, y + 3.0];
+            draw.text(label, at, if on { TEXT } else { DIMMED }, true);
+        }
+    }
+
+    /// Jumps to what the search box asks for: the coordinates typed, or else the best match among
+    /// the built-in places, `waypoints` and `territories`. `false` if there is nothing to jump to.
+    pub fn search_jump(&mut self, waypoints: &[Waypoint], territories: &TerritoryIndex) -> bool {
+        let target = match Search::parse(self.search.text()) {
+            Search::Off => None,
+            Search::Coords(x, z) => Some((f64::from(x), f64::from(z))),
+            Search::Name(needle) => self.best_match(needle, waypoints, territories),
+        };
+        let Some((x, z)) = target else {
+            return false;
+        };
+        self.drag_from = None;
+        self.camera.jump_to(x, z);
+        true
+    }
+
+    /// The place of the best match. Among equally good ones, the player's waypoints come before
+    /// the built-in places, then territories; then the shortest name.
+    fn best_match(
+        &self,
+        needle: &str,
+        waypoints: &[Waypoint],
+        territories: &TerritoryIndex,
+    ) -> Option<(f64, f64)> {
+        let places = self
+            .pois
+            .iter()
+            .chain(waypoints.iter().filter(|wp| is_own(wp)))
+            .filter_map(|wp| {
+                let quality = match_quality(&wp.name, needle)?;
+                let order = u8::from(wp.kind == WaypointKind::Poi);
+                let rank = (quality, order, wp.name.len(), wp.name.as_str());
+                Some((rank, (f64::from(wp.x), f64::from(wp.z))))
+            });
+        let middle = |a: i32, b: i32| (f64::from(a) + f64::from(b)) / 2.0;
+        let areas = territories.territories().iter().filter_map(|territory| {
+            let quality = territory_quality(territory, needle)?;
+            let name = territory.name.as_str();
+            let at = (
+                middle(territory.start_x, territory.end_x),
+                middle(territory.start_z, territory.end_z),
+            );
+            Some(((quality, 2, name.len(), name), at))
+        });
+        places
+            .chain(areas)
+            .min_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, at)| at)
+    }
+
+    /// Keeps a copy of what can be searched, made again only when it has changed.
+    fn take_snapshot(&self, waypoints: &[Waypoint], territories: &TerritoryIndex) {
+        let mut snapshot = self.snapshot.borrow_mut();
+        let current = snapshot.as_ref().is_some_and(|old| {
+            old.waypoints == waypoints
+                && old.territories.territories().len() == territories.territories().len()
+        });
+        if !current {
+            *snapshot = Some(Snapshot {
+                waypoints: waypoints.to_vec(),
+                territories: territories.clone(),
+            });
+        }
+    }
+
+    fn clear_search(&mut self) {
+        self.search.clear();
+        self.search.unfocus();
+        self.swallow_char.set(false);
+        *self.snapshot.get_mut() = None;
+    }
+
+    /// Types into the search box if it is focused; `/` focuses it.
+    #[allow(dead_code)] // Only tests call it until the hook passes characters on.
+    pub fn char_typed(&mut self, c: char) -> Flow {
+        if self.swallow_char.replace(false) {
+            return Flow::Cancel;
+        }
+        if self.search.is_focused() {
+            self.search.insert_char(c);
+        } else if c == '/' {
+            self.search.focus();
+        } else {
+            return Flow::Continue;
+        }
+        Flow::Cancel
     }
 
     /// The left button starts a pan; the right button asks for a waypoint at the place clicked.
-    /// Clicks on the bars do neither.
+    /// Clicks on the bars do neither; those on the search box and the buttons work them.
     pub fn mouse_pressed(
         &mut self,
         mouse: [f32; 2],
@@ -180,9 +492,21 @@ impl WorldMapScreen {
             return (Flow::Continue, None);
         }
         self.set_viewport(viewport);
-        if mouse[1] < BAR_HEIGHT || mouse[1] >= viewport[1] - BAR_HEIGHT {
+        if button == LEFT_BUTTON && contains(SEARCH_RECT, mouse) {
+            self.search.focus();
             return (Flow::Cancel, None);
         }
+        if let Some(tool) = Button::ALL.into_iter().find(|b| contains(b.rect(), mouse)) {
+            if button == LEFT_BUTTON {
+                self.press(tool);
+            }
+            return (Flow::Cancel, None);
+        }
+        if over_controls(mouse, viewport) {
+            return (Flow::Cancel, None);
+        }
+        // A click on the map leaves the search box, keeping its text.
+        self.search.unfocus();
         if button == LEFT_BUTTON {
             self.drag_from = Some(mouse);
             return (Flow::Cancel, None);
@@ -224,26 +548,130 @@ impl WorldMapScreen {
         Flow::Cancel
     }
 
-    /// `key` is the game's name of the key, such as `key.keyboard.c`. Escape is left to the game,
-    /// which closes the screen.
+    /// `key` is the game's name of the key, such as `key.keyboard.c`. Escape first clears the
+    /// search; without one it is left to the game, which closes the screen.
+    ///
+    /// Without the modifiers, `F` alone focuses the search as Ctrl+F does. Enter searches what
+    /// was last drawn.
     pub fn key_pressed(&mut self, key: &str, player_pos: Option<[f64; 3]>) -> Flow {
-        match key.strip_prefix("key.keyboard.").unwrap_or(key) {
-            "c" => {
-                if let Some([x, _, z]) = player_pos {
-                    self.camera.jump_to(x, z);
-                }
+        self.handle_key(key, None, player_pos, None)
+    }
+
+    /// [`key_pressed`](Self::key_pressed), knowing GLFW's `modifiers` and what Enter can jump to.
+    #[allow(dead_code)] // Only tests call it until the hook passes these on.
+    pub fn key_pressed_with_data(
+        &mut self,
+        key: &str,
+        modifiers: u32,
+        player_pos: Option<[f64; 3]>,
+        waypoints: &[Waypoint],
+        territories: &TerritoryIndex,
+    ) -> Flow {
+        let data = Some((waypoints, territories));
+        self.handle_key(key, Some(modifiers), player_pos, data)
+    }
+
+    fn handle_key(
+        &mut self,
+        key: &str,
+        modifiers: Option<u32>,
+        player_pos: Option<[f64; 3]>,
+        data: Option<(&[Waypoint], &TerritoryIndex)>,
+    ) -> Flow {
+        let key = key.strip_prefix("key.keyboard.").unwrap_or(key);
+        if let Some([x, _, z]) = player_pos {
+            self.player.set(Some((x, z)));
+        }
+        if key == "escape" {
+            if !self.search.is_focused() && self.search.text().is_empty() {
+                return Flow::Continue;
             }
-            "equal" | "keypad.add" => self.zoom_by(1.0),
-            "minus" | "keypad.subtract" => self.zoom_by(-1.0),
-            "t" => {
-                self.filter.toggle(MapLayer::Territories);
+            self.clear_search();
+            return Flow::Cancel;
+        }
+        // AltGr is Control and Alt on some systems, and types characters.
+        let control = modifiers.is_some_and(|m| m & (CONTROL | ALT) == CONTROL);
+        if self.search.is_focused() {
+            self.swallow_char.set(false);
+            self.edit_search(key, control, data);
+            // No other key may reach the game, which could close the screen.
+            return Flow::Cancel;
+        }
+        match key {
+            "f" if control => self.search.focus(),
+            "f" if modifiers.is_none() => {
+                self.search.focus();
+                self.swallow_char.set(true);
             }
-            "p" => {
-                self.filter.toggle(MapLayer::Cities);
+            "slash" => {
+                self.search.focus();
+                self.swallow_char.set(true);
             }
+            "enter" | "keypad.enter" if !self.search.text().is_empty() => self.submit(data),
+            "c" => self.press(Button::Center),
+            "equal" | "keypad.add" => self.press(Button::ZoomIn),
+            "minus" | "keypad.subtract" => self.press(Button::ZoomOut),
+            "t" => self.press(Button::Territories),
+            "p" => self.press(Button::Pois),
             _ => return Flow::Continue,
         }
         Flow::Cancel
+    }
+
+    fn edit_search(
+        &mut self,
+        key: &str,
+        control: bool,
+        data: Option<(&[Waypoint], &TerritoryIndex)>,
+    ) {
+        let input = &mut self.search;
+        match key {
+            "enter" | "keypad.enter" => self.submit(data),
+            "backspace" if control => input.backspace_word(),
+            "backspace" => input.backspace(),
+            "delete" => input.delete(),
+            "left" => input.move_left(),
+            "right" => input.move_right(),
+            "home" => input.move_home(),
+            "end" => input.move_end(),
+            "a" if control => input.select_all(),
+            "u" if control => input.clear(),
+            _ => {}
+        }
+    }
+
+    /// Jumps as the search box asks, and leaves it if that worked.
+    fn submit(&mut self, data: Option<(&[Waypoint], &TerritoryIndex)>) {
+        let found = if let Some((waypoints, territories)) = data {
+            self.search_jump(waypoints, territories)
+        } else if let Some(snapshot) = self.snapshot.get_mut().take() {
+            let found = self.search_jump(&snapshot.waypoints, &snapshot.territories);
+            *self.snapshot.get_mut() = Some(snapshot);
+            found
+        } else {
+            self.search_jump(&[], &TerritoryIndex::default())
+        };
+        if found {
+            self.search.unfocus();
+        }
+    }
+
+    fn press(&mut self, button: Button) {
+        match button {
+            Button::ZoomIn => self.zoom_by(1.0),
+            Button::ZoomOut => self.zoom_by(-1.0),
+            Button::Center => {
+                if let Some((x, z)) = self.player.get() {
+                    self.camera.jump_to(x, z);
+                }
+            }
+            Button::Territories => {
+                self.filter.toggle(MapLayer::Territories);
+            }
+            Button::Pois => {
+                self.filter.toggle(MapLayer::Cities);
+            }
+        }
     }
 
     fn zoom_by(&mut self, notches: f64) {
@@ -279,28 +707,40 @@ impl WorldMapScreen {
         camera
     }
 
-    /// The built-in places and then `waypoints`, as far as their layers are shown.
+    /// The built-in places and then `waypoints`, as far as their layers are shown. During a
+    /// search by name it is its matches instead, whatever the layers.
     fn shown_waypoints<'a>(
         &'a self,
         waypoints: &'a [Waypoint],
     ) -> impl Iterator<Item = &'a Waypoint> {
-        let pois = self.filter.is_shown(MapLayer::Cities);
-        let custom = self.filter.is_shown(MapLayer::CustomWaypoints);
-        self.pois.iter().filter(move |_| pois).chain(
-            waypoints
-                .iter()
-                // Built-in places the caller passes too are already listed.
-                .filter(move |wp| custom && wp.enabled && wp.kind != WaypointKind::Poi),
-        )
+        let needle = match Search::parse(self.search.text()) {
+            Search::Name(needle) => Some(needle),
+            _ => None,
+        };
+        let pois = needle.is_some() || self.filter.is_shown(MapLayer::Cities);
+        let custom = needle.is_some() || self.filter.is_shown(MapLayer::CustomWaypoints);
+        self.pois
+            .iter()
+            .filter(move |_| pois)
+            .chain(waypoints.iter().filter(move |wp| custom && is_own(wp)))
+            .filter(move |wp| needle.is_none_or(|needle| match_quality(&wp.name, needle).is_some()))
     }
 }
 
-/// Writes the markers' names, leaving out those that would cover one already written. The hovered
-/// marker goes first, then the player's waypoints, then the built-in places.
+/// Whether a caller's waypoint is to be listed: built-in places it passes too already are.
+fn is_own(waypoint: &Waypoint) -> bool {
+    waypoint.enabled && waypoint.kind != WaypointKind::Poi
+}
+
+/// Writes the markers' names, leaving out those that would cover one already written or `placed`.
+/// The hovered marker goes first, then the player's waypoints, then the built-in places. `matched`
+/// says they are all search results, to be highlighted.
 fn draw_labels(
     draw: &mut dyn DrawContext,
     mut labels: Vec<(&Waypoint, [f32; 2])>,
     hovered: Option<&Waypoint>,
+    matched: bool,
+    mut placed: Vec<[f32; 4]>,
 ) {
     labels.sort_by_key(|&(waypoint, _)| {
         if hovered.is_some_and(|hovered| std::ptr::eq(hovered, waypoint)) {
@@ -311,19 +751,64 @@ fn draw_labels(
             2
         }
     });
-    let mut placed: Vec<[f32; 4]> = Vec::new();
     for (waypoint, [x, y]) in labels {
-        let rect = [
-            x - LABEL_PADDING,
-            y - LABEL_PADDING,
-            draw.text_width(&waypoint.name) + 2.0 * LABEL_PADDING,
-            LABEL_HEIGHT + 2.0 * LABEL_PADDING,
-        ];
+        let rect = label_rect(draw, &waypoint.name, [x, y]);
         if placed.iter().any(|&other| overlaps(rect, other)) {
             continue;
         }
         placed.push(rect);
-        draw.text(&waypoint.name, [x, y], waypoint.color, true);
+        let color = if matched { HIGHLIGHT } else { waypoint.color };
+        draw.text(&waypoint.name, [x, y], color, true);
+    }
+}
+
+/// The room a label takes.
+fn label_rect(draw: &dyn DrawContext, text: &str, [x, y]: [f32; 2]) -> [f32; 4] {
+    [
+        x - LABEL_PADDING,
+        y - LABEL_PADDING,
+        draw.text_width(text) + 2.0 * LABEL_PADDING,
+        LABEL_HEIGHT + 2.0 * LABEL_PADDING,
+    ]
+}
+
+fn contains([x, y, width, height]: [f32; 4], [mx, my]: [f32; 2]) -> bool {
+    mx >= x && mx < x + width && my >= y && my < y + height
+}
+
+/// Whether a screen position is on a bar, the search box or a button rather than the map.
+fn over_controls(mouse: [f32; 2], viewport: [f32; 2]) -> bool {
+    mouse[1] < BAR_HEIGHT
+        || mouse[1] >= viewport[1] - BAR_HEIGHT
+        || contains(SEARCH_RECT, mouse)
+        || Button::ALL.iter().any(|b| contains(b.rect(), mouse))
+}
+
+/// The hover panel: a box of lines by the mouse, kept on the screen.
+fn draw_panel(draw: &mut dyn DrawContext, size: [f32; 2], mouse: [f32; 2], lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let text_width = lines
+        .iter()
+        .map(|line| draw.text_width(line))
+        .fold(0.0, f32::max);
+    let width = text_width + 8.0;
+    let height = lines.len() as f32 * LABEL_HEIGHT + 6.0;
+    // Right of and below the mouse, or else on its other side.
+    let place = |at: f32, length: f32, limit: f32| {
+        if at + 12.0 + length <= limit {
+            at + 12.0
+        } else {
+            (at - 12.0 - length).max(0.0)
+        }
+    };
+    let x = place(mouse[0], width, size[0]);
+    let y = place(mouse[1], height, size[1]);
+    draw.fill([x, y, width, height], BAR);
+    for (i, line) in lines.iter().enumerate() {
+        let at = [x + 4.0, y + 4.0 + i as f32 * LABEL_HEIGHT];
+        draw.text(line, at, TEXT, true);
     }
 }
 
@@ -360,11 +845,22 @@ fn draw_grid(draw: &mut dyn DrawContext, camera: &MapCamera, size: [f32; 2]) {
     }
 }
 
+/// How a territory is drawn, which a search changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerritoryStyle {
+    Normal,
+    /// Not found by the search: outlined only, and unnamed.
+    Dimmed,
+    Matched,
+}
+
 fn draw_territory(
     draw: &mut dyn DrawContext,
     camera: &MapCamera,
     size: [f32; 2],
     territory: &Territory,
+    style: TerritoryStyle,
+    placed: &mut Vec<[f32; 4]>,
 ) {
     let corner = |x: i32, z: i32| camera.world_to_screen(f64::from(x), f64::from(z));
     let (left, top) = corner(
@@ -383,19 +879,29 @@ fn draw_territory(
     }
 
     let color = territory.color_rgb & 0x00FF_FFFF;
-    fill_on_screen(
-        draw,
-        size,
-        [left, top, width, height],
-        color | TERRITORY_FILL_ALPHA,
-    );
+    if style != TerritoryStyle::Dimmed {
+        fill_on_screen(
+            draw,
+            size,
+            [left, top, width, height],
+            color | TERRITORY_FILL_ALPHA,
+        );
+    }
+    let (thickness, edge_color) = if style == TerritoryStyle::Matched {
+        (2.0, HIGHLIGHT)
+    } else {
+        (1.0, color | OPAQUE)
+    };
     for edge in [
-        [left, top, width, 1.0],
-        [left, bottom - 1.0, width, 1.0],
-        [left, top, 1.0, height],
-        [right - 1.0, top, 1.0, height],
+        [left, top, width, thickness],
+        [left, bottom - thickness, width, thickness],
+        [left, top, thickness, height],
+        [right - thickness, top, thickness, height],
     ] {
-        fill_on_screen(draw, size, edge, color | OPAQUE);
+        fill_on_screen(draw, size, edge, edge_color);
+    }
+    if style == TerritoryStyle::Dimmed {
+        return;
     }
 
     // Named in the middle of its visible part, if the name fits there.
@@ -407,11 +913,18 @@ fn draw_territory(
         format!("{} [{}]", territory.name, territory.guild_prefix)
     };
     let text_width = draw.text_width(&label);
-    if width >= text_width + 4.0 && height >= 10.0 {
-        let at = [
-            left + (width - text_width) / 2.0,
-            top + (height - 8.0) / 2.0,
-        ];
+    let at = [
+        left + (width - text_width) / 2.0,
+        top + (height - 8.0) / 2.0,
+    ];
+    if style == TerritoryStyle::Matched {
+        // A search result is named even where its name does not fit.
+        let rect = label_rect(draw, &label, at);
+        if !placed.iter().any(|&other| overlaps(rect, other)) {
+            placed.push(rect);
+            draw.text(&label, at, HIGHLIGHT, true);
+        }
+    } else if width >= text_width + 4.0 && height >= 10.0 {
         draw.text(&label, at, TEXT, true);
     }
 }
@@ -673,5 +1186,161 @@ mod tests {
         let frame = drawn(&at_poi, [20.0, 100.0], &own);
         assert!(frame.texts.iter().any(|text| text == "Own"));
         assert!(!frame.texts.contains(&poi.name));
+    }
+
+    fn type_text(map: &mut WorldMapScreen, text: &str) {
+        for c in text.chars() {
+            assert_eq!(map.char_typed(c), Flow::Cancel);
+        }
+    }
+
+    fn searching(text: &str) -> WorldMapScreen {
+        let mut map = opened();
+        assert_eq!(map.key_pressed("key.keyboard.slash", None), Flow::Cancel);
+        // The `/` that the focusing key also types.
+        type_text(&mut map, "/");
+        type_text(&mut map, text);
+        map
+    }
+
+    #[test]
+    fn search_filters_and_highlights_live() {
+        let waypoints = [Waypoint::new("Home", -790, 70, -1590, WaypointKind::Custom)];
+        let map = searching("hom");
+        assert_eq!(map.search.text(), "hom");
+        let frame = drawn(&map, [20.0, 100.0], &waypoints);
+        assert!(frame.texts.iter().any(|text| text == "Home"));
+        assert!(!frame.has("Ragni"), "neither the city nor the territory");
+
+        let frame = drawn(&searching("tst"), [20.0, 100.0], &waypoints);
+        assert!(frame.has("Ragni Plains [TST]"));
+        assert!(!frame.has("Home"));
+        assert!(frame.fills.iter().any(|fill| fill.1 == HIGHLIGHT));
+
+        // Hidden layers are searched too.
+        let mut map = searching("ragni");
+        map.filter.set(MapLayer::Cities, false);
+        map.filter.set(MapLayer::Territories, false);
+        // Close enough that the territory's name leaves room for the city's.
+        map.zoom_by(3.0);
+        let frame = drawn(&map, [20.0, 100.0], &waypoints);
+        assert!(frame.texts.iter().any(|text| text == "Ragni"));
+        assert!(frame.has("Ragni Plains [TST]"));
+    }
+
+    #[test]
+    fn coordinates_are_jumped_to() {
+        for text in ["-1700, -5400", "-1700 -5400", " -1700,-5400 "] {
+            let mut map = searching(text);
+            assert_eq!(map.key_pressed("key.keyboard.enter", None), Flow::Cancel);
+            assert_near(middle(&map), (-1700.0, -5400.0));
+            assert!(!map.search.is_focused());
+        }
+        for text in ["1", "1, 2, 3", "1, z"] {
+            assert!(matches!(Search::parse(text), Search::Name(_)), "{text}");
+        }
+    }
+
+    #[test]
+    fn enter_jumps_to_the_best_match() {
+        let waypoints = [Waypoint::new(
+            "Old Detlas Camp",
+            10,
+            70,
+            20,
+            WaypointKind::Custom,
+        )];
+        let territories = TerritoryIndex::new(Vec::new());
+        let mut map = searching("detlas");
+        let flow = map.key_pressed_with_data("enter", 0, None, &waypoints, &territories);
+        assert_eq!(flow, Flow::Cancel);
+        assert_near(middle(&map), (470.0, -1580.0));
+
+        // The plain key method searches what was last drawn, territories by tag included.
+        for (text, at) in [("camp", (10.0, 20.0)), ("tst", (-800.0, -1600.0))] {
+            let mut map = searching(text);
+            map.camera.jump_to(0.0, 0.0);
+            drawn(&map, MIDDLE, &waypoints);
+            map.key_pressed("key.keyboard.enter", None);
+            assert_near(middle(&map), at);
+        }
+
+        let mut map = searching("nowhere");
+        assert!(!map.search_jump(&waypoints, &territories));
+        map.key_pressed("key.keyboard.enter", None);
+        assert!(map.search.is_focused());
+        assert_near(middle(&map), (-800.0, -1600.0));
+    }
+
+    #[test]
+    fn escape_clears_the_search_before_closing() {
+        let mut map = searching("ragni");
+        assert_eq!(map.key_pressed("key.keyboard.escape", None), Flow::Cancel);
+        assert_eq!(map.search.text(), "");
+        assert!(!map.search.is_focused());
+        assert_eq!(map.key_pressed("key.keyboard.escape", None), Flow::Continue);
+    }
+
+    #[test]
+    fn a_focused_search_takes_the_keys() {
+        let mut map = searching("ab");
+        for key in ["key.keyboard.t", "key.keyboard.e", "key.keyboard.c"] {
+            assert_eq!(map.key_pressed(key, None), Flow::Cancel);
+        }
+        assert!(map.filter.is_shown(MapLayer::Territories));
+        map.key_pressed("key.keyboard.backspace", None);
+        assert_eq!(map.search.text(), "a");
+    }
+
+    #[test]
+    fn control_f_focuses_the_search() {
+        let mut map = opened();
+        let territories = TerritoryIndex::default();
+        let flow = map.key_pressed_with_data("f", 0, None, &[], &territories);
+        assert_eq!(flow, Flow::Continue);
+        map.key_pressed_with_data("f", CONTROL, None, &[], &territories);
+        type_text(&mut map, "f");
+        assert_eq!(map.search.text(), "f");
+        assert_eq!(opened().char_typed('x'), Flow::Continue);
+    }
+
+    #[test]
+    fn buttons_and_search_box_are_clickable() {
+        let mut map = opened();
+        let click = |map: &mut WorldMapScreen, [x, y, w, h]: [f32; 4]| {
+            let at = [x + w / 2.0, y + h / 2.0];
+            assert_eq!(map.mouse_pressed(at, 0, VIEW), (Flow::Cancel, None));
+            assert_eq!(map.drag_from, None);
+        };
+        click(&mut map, Button::ZoomIn.rect());
+        assert!((map.camera.zoom() - 0.625).abs() < 1e-9);
+        click(&mut map, Button::ZoomOut.rect());
+        assert!((map.camera.zoom() - 0.5).abs() < 1e-9);
+        click(&mut map, Button::Territories.rect());
+        assert!(!map.filter.is_shown(MapLayer::Territories));
+        click(&mut map, Button::Pois.rect());
+        assert!(!map.filter.is_shown(MapLayer::Cities));
+        map.camera.jump_to(0.0, 0.0);
+        click(&mut map, Button::Center.rect());
+        assert_near(middle(&map), (-800.0, -1600.0));
+        click(&mut map, SEARCH_RECT);
+        assert!(map.search.is_focused());
+        // A right click on a button asks for no waypoint.
+        let [x, y, ..] = Button::ZoomIn.rect();
+        assert_eq!(map.mouse_pressed([x, y], 1, VIEW).1, None);
+    }
+
+    #[test]
+    fn the_hover_panel_details_what_is_under_the_mouse() {
+        let map = opened();
+        let waypoints = [Waypoint::new("Home", -790, 70, -1590, WaypointKind::Custom)];
+        let frame = drawn(&map, [405.0, 305.0], &waypoints);
+        for line in ["Home", "X: -790, Z: -1590", "Distance: 14m"] {
+            assert!(frame.texts.iter().any(|text| text == line), "{line}");
+        }
+        let frame = drawn(&map, [400.0, 320.0], &waypoints);
+        for line in ["Ragni Plains", "Testers [TST]"] {
+            assert!(frame.texts.iter().any(|text| text == line), "{line}");
+        }
     }
 }
