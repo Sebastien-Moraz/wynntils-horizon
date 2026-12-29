@@ -18,6 +18,7 @@ pub mod json;
 pub mod lootrun;
 pub mod map_tiles;
 pub mod overlay_layout;
+pub mod png_decode;
 pub mod profiles;
 pub mod quests;
 pub mod rolls;
