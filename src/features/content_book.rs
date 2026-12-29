@@ -7,7 +7,6 @@
 //! Levels and positions are those of Wynntils' public map data
 //! (`Reference/combat_mapfeatures.json` of Wynntils' Static-Storage). Nothing is downloaded at
 //! run time.
-#![allow(dead_code)] // Until the screen is wired up.
 
 use std::cell::Cell;
 

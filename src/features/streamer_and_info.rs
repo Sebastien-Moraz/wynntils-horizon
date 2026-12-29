@@ -5,12 +5,13 @@
 //! fails: whatever it doesn't understand is skipped.
 
 #![deny(unsafe_code)]
-#![allow(dead_code)] // Until `lib.rs` uses it.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::core::state::HudView;
 use crate::features::config_store;
 
 const HIDDEN_WORLD: &str = "WC??";
@@ -65,6 +66,41 @@ impl StreamerMode {
             guild
         }
     }
+
+    /// `text` with the player's own `world` hidden wherever it is a word of its own.
+    pub fn redact_world_in<'a>(&self, text: &'a str, world: Option<&str>) -> Cow<'a, str> {
+        let Some(world) = world.filter(|&world| self.redact_world(world) != world) else {
+            return Cow::Borrowed(text);
+        };
+        let words: Vec<&str> = text
+            .split(' ')
+            .map(|word| {
+                if word == world {
+                    self.redact_world(word)
+                } else {
+                    word
+                }
+            })
+            .collect();
+        Cow::Owned(words.join(" "))
+    }
+
+    /// `view` without the player's `world` and the quest's position.
+    pub fn redact_view<'a>(&self, view: &'a HudView, world: Option<&str>) -> Cow<'a, HudView> {
+        if !self.enabled {
+            return Cow::Borrowed(view);
+        }
+        let mut view = view.clone();
+        if let Some(badge) = &mut view.badge {
+            *badge = self.redact_world_in(badge, world).into_owned();
+        }
+        if self.hide_coords
+            && let Some(quest) = &mut view.quest
+        {
+            quest.coords = None;
+        }
+        Cow::Owned(view)
+    }
 }
 
 /// How long the player has been on the current world, and playing at all. Times are
@@ -92,25 +128,25 @@ impl UptimeTracker {
         self.world.as_deref()
     }
 
-    /// The lines of `/wynn uptime`.
-    pub fn format_uptime(&self, now_ms: u64) -> Vec<String> {
+    /// The lines of `/wynn uptime`, the world hidden if `streamer` says so.
+    pub fn format_uptime(&self, now_ms: u64, streamer: &StreamerMode) -> Vec<String> {
         let (Some(world), Some(start)) = (&self.world, self.session_start_ms) else {
             return vec!["Uptime: no world joined yet".to_owned()];
         };
         vec![
             format!(
-                "World {world}: {}",
+                "World {}: {}",
+                streamer.redact_world(world),
                 format_duration(now_ms.saturating_sub(self.world_joined_ms))
             ),
             format!("Session: {}", format_duration(now_ms.saturating_sub(start))),
         ]
     }
 
-    /// The world and the time on it, once a world is known.
-    pub fn hud_line(&self, now_ms: u64) -> Option<String> {
-        let world = self.world.as_deref()?;
-        let on_world = format_duration(now_ms.saturating_sub(self.world_joined_ms));
-        Some(format!("{world} {on_world}"))
+    /// The time spent on the world, once one is known.
+    pub fn time_on_world(&self, now_ms: u64) -> Option<String> {
+        self.world.as_ref()?;
+        Some(format_duration(now_ms.saturating_sub(self.world_joined_ms)))
     }
 }
 
@@ -547,22 +583,25 @@ mod tests {
     fn uptime_restarts_with_the_world_and_keeps_the_session() {
         let mut uptime = UptimeTracker::default();
         uptime.on_world_change("", 500);
-        assert_eq!(uptime.hud_line(1_000), None);
-        assert_eq!(uptime.format_uptime(1_000), ["Uptime: no world joined yet"]);
+        assert_eq!(uptime.time_on_world(1_000), None);
+        assert_eq!(
+            uptime.format_uptime(1_000, &StreamerMode::default()),
+            ["Uptime: no world joined yet"]
+        );
 
         uptime.on_world_change("WC12", 1_000);
         uptime.on_world_change("WC12", 30_000);
-        assert_eq!(uptime.hud_line(46_000).as_deref(), Some("WC12 45s"));
+        assert_eq!(uptime.time_on_world(46_000).as_deref(), Some("45s"));
 
         uptime.on_world_change("EU5", 3_601_000);
         uptime.on_world_change("", 3_700_000);
         assert_eq!(uptime.world(), Some("EU5"));
         assert_eq!(
-            uptime.format_uptime(3_904_000),
+            uptime.format_uptime(3_904_000, &StreamerMode::default()),
             ["World EU5: 5m 03s", "Session: 1h 05m"]
         );
         // A time before the join counts as none.
-        assert_eq!(uptime.hud_line(0).as_deref(), Some("EU5 0s"));
+        assert_eq!(uptime.time_on_world(0).as_deref(), Some("0s"));
     }
 
     #[test]
@@ -686,5 +725,40 @@ mod tests {
              [[loadouts.slots]]\nslot = \"Helmet\"\nitem = \"x\"\n",
         );
         assert_eq!(store.get("a").unwrap().slots, []);
+    }
+
+    #[test]
+    fn streamer_mode_hides_the_world_in_every_text() {
+        let on = StreamerMode {
+            enabled: true,
+            ..StreamerMode::default()
+        };
+        let off = StreamerMode::default();
+        let bombs = "Bombs: 2 | Loot WC1 9m 05s";
+        assert_eq!(off.redact_world_in(bombs, Some("WC1")), bombs);
+        assert_eq!(
+            on.redact_world_in(bombs, Some("WC1")),
+            "Bombs: 2 | Loot WC?? 9m 05s"
+        );
+        // Another world, or none known.
+        assert_eq!(on.redact_world_in(bombs, Some("WC12")), bombs);
+        assert_eq!(on.redact_world_in(bombs, None), bombs);
+
+        let mut uptime = UptimeTracker::default();
+        uptime.on_world_change("WC1", 0);
+        assert_eq!(uptime.format_uptime(5_000, &on)[0], "World WC??: 5s");
+
+        let view = HudView {
+            badge: Some("WC1 | A quest".into()),
+            quest: Some(crate::core::quests::TrackedQuest::new(
+                "A quest",
+                "Go to [10, 64, -20]",
+            )),
+            ..HudView::default()
+        };
+        assert_eq!(*off.redact_view(&view, Some("WC1")), view);
+        let hidden = on.redact_view(&view, Some("WC1"));
+        assert_eq!(hidden.badge.as_deref(), Some("WC?? | A quest"));
+        assert_eq!(hidden.quest.as_ref().unwrap().coords, None);
     }
 }

@@ -4,9 +4,6 @@
 //! subtitle lines ([`WarTracker::observe_chat`]). Every time is in milliseconds on the caller's
 //! clock. Nothing here is sent to the server.
 
-// Not wired into the hooks yet.
-#![allow(dead_code)]
-
 use std::f64::consts::TAU;
 
 use mod_api::{WorldDepth, WorldDrawContext, WorldLine};

@@ -8,8 +8,6 @@
 //!
 //! Every `now_ms` is from one monotonic origin.
 
-#![allow(dead_code)] // Until `lib.rs` and the commands are wired to it.
-
 use crate::core::actionbar::{self, Element};
 use crate::core::styled_text::StyledText;
 use crate::core::text_strip::{clean, strip_codes};
@@ -213,7 +211,8 @@ impl ClassTrackers {
         *self = Self::default();
     }
 
-    pub fn mask(&self) -> Option<ShamanMask> {
+    #[cfg(test)]
+    fn mask(&self) -> Option<ShamanMask> {
         self.mask
     }
 
@@ -231,23 +230,28 @@ impl ClassTrackers {
             .collect()
     }
 
-    pub fn shields(&self) -> &[ShieldState] {
+    #[cfg(test)]
+    fn shields(&self) -> &[ShieldState] {
         &self.shields
     }
 
-    pub fn powder(&self) -> Option<&PowderSpecialState> {
+    #[cfg(test)]
+    fn powder(&self) -> Option<&PowderSpecialState> {
         self.powder.as_ref()
     }
 
-    pub fn cooldowns(&self) -> &[AbilityCooldown] {
+    #[cfg(test)]
+    fn cooldowns(&self) -> &[AbilityCooldown] {
         &self.cooldowns
     }
 
-    pub fn distortion(&self) -> Option<u32> {
+    #[cfg(test)]
+    fn distortion(&self) -> Option<u32> {
         self.distortion
     }
 
-    pub fn tokens(&self) -> &[TokenProgress] {
+    #[cfg(test)]
+    fn tokens(&self) -> &[TokenProgress] {
         &self.tokens
     }
 
@@ -327,6 +331,7 @@ impl ClassTrackers {
     }
 
     /// Reads an entity's label, and keeps the totem or beast it shows if it is `player`'s.
+    #[allow(dead_code)] // Entity labels aren't read yet, only tests call it.
     pub fn observe_label(
         &mut self,
         entity_id: i32,
@@ -379,6 +384,7 @@ impl ClassTrackers {
     }
 
     /// Drops the totem or beast of a removed entity.
+    #[allow(dead_code)] // Entity labels aren't read yet, only tests call it.
     pub fn remove_entity(&mut self, entity_id: i32) {
         for slot in &mut self.totems {
             if slot.is_some_and(|t| t.entity_id == entity_id) {

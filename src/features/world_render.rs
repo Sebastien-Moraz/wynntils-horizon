@@ -7,6 +7,7 @@ use mod_api::{
 
 use crate::core::lootrun::LootrunPath;
 use crate::core::waypoints::{Waypoint, WaypointKind};
+use crate::features::war_tracker::{self, RangeVisualizer};
 use crate::features::ws_sync::PeerMember;
 
 const WAYPOINT_BEAM_HEIGHT: u32 = 256;
@@ -40,6 +41,18 @@ pub fn draw_level(
     }
     if let Some(path) = lootrun {
         draw_lootrun(event, path);
+    }
+}
+
+/// Draws the range rings around a player whose feet are at `player_pos`, at the same stage as
+/// [`draw_level`].
+pub fn draw_ranges(
+    event: &mut RenderLevelStageEvent<'_>,
+    player_pos: [f64; 3],
+    ranges: &RangeVisualizer,
+) {
+    if event.stage == RenderLevelStage::AfterTranslucentBlocks {
+        war_tracker::draw_rings(event.draw, player_pos, ranges);
     }
 }
 

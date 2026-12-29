@@ -8,20 +8,21 @@ mod core;
 mod features;
 
 use std::borrow::Cow;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use mod_api::text::{TextClick, TextStyle};
 use mod_api::{
     ClientChatReceivedEvent, ClientHost, ClientHttpResponseEvent, ClientTickPostEvent,
-    CommandEvent, Flow, GuiLayerDrawEvent, GuiLayerPreEvent, Hooks, HttpOutcome, InputKeyEvent,
-    InteractionAttempt, InteractionKey, InteractionKeyMappingTriggeredEvent, ItemIconDrawEvent,
-    ItemTooltipEvent, KeyAction, KeyMappingPreEvent, MinimapMarkersEvent,
-    RegisterClientCommandsEvent, RegisterHudElementsEvent, RegistrationContext,
-    RenderLevelStageEvent, ScreenActionPreEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
-    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderForegroundEvent,
-    ScreenRenderPostEvent, ScreenRenderPreEvent, SoundPlay, Text, WebsocketEventEvent,
+    CommandEvent, EntityRef, EquipmentSlot, Flow, GuiLayerDrawEvent, GuiLayerPreEvent, Hooks,
+    HttpOutcome, InputKeyEvent, InteractionAttempt, InteractionKey,
+    InteractionKeyMappingTriggeredEvent, ItemIconDrawEvent, ItemTooltipEvent, KeyAction,
+    KeyMappingPreEvent, MinimapMarkersEvent, RegisterClientCommandsEvent, RegisterHudElementsEvent,
+    RegistrationContext, RenderLevelStageEvent, ScreenActionPreEvent, ScreenCharTypedPreEvent,
+    ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderForegroundEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, SoundPlay, Text,
+    WebsocketEventEvent,
 };
 
 use crate::core::chat::{ChatFilter, ChatTab, FilterDecision};
@@ -32,7 +33,7 @@ use crate::core::item_cache::ItemCache;
 use crate::core::item_encoding;
 use crate::core::profiles::{ProfileOverrides, ProfileStore};
 use crate::core::spell_cast::SpellQueue;
-use crate::core::state::WynnState;
+use crate::core::state::{HudView, WynnState};
 use crate::core::styled_text::StyledText;
 use crate::core::tab_list::CharacterClass;
 use crate::core::text_strip::clean;
@@ -41,12 +42,21 @@ use crate::features::api_sync::ApiSync;
 use crate::features::chat_extras::{
     BombTracker, ChatCoordsTracker, TerritoryAlertTracker, detect_mention, parse_bomb_bell,
 };
+use crate::features::chat_power::{
+    AliasStore, GameNotifications, MessageFilterRules, alias_path, classify_redirect,
+    transcribe_input,
+};
+use crate::features::class_trackers::ClassTrackers;
 use crate::features::combat_qol::{
     DEFAULT_POTION_THRESHOLD, FavoritesStore, Stopwatch, VignetteState, draw_vignettes,
     should_block_health_potion,
 };
-use crate::features::commands::{self, StopwatchCommand, WynnCommand};
+use crate::features::commands::{self, FilterRule, StopwatchCommand, WynnCommand};
 use crate::features::containers::ContainerSearch;
+use crate::features::content_book::{ContentBookAction, ContentBookScreen};
+use crate::features::emote_and_seaskipper::{
+    EmoteAction, EmoteWheelScreen, SeaskipperAction, SeaskipperScreen,
+};
 use crate::features::gamepad_nav::{self, NavIntent};
 use crate::features::hud::HudExtras;
 use crate::features::inventory_extras::{BankKind, BankPageStore, banner_place, draw_page_banner};
@@ -57,10 +67,15 @@ use crate::features::lootrun_manager::LootrunManager;
 use crate::features::map_tile_loader::MapTileLoader;
 use crate::features::overlay_editor::{self, HudEditorScreen};
 use crate::features::quest_compass::{self, QuestCompass};
+use crate::features::streamer_and_info::{
+    BuildLoadout, InfoBoxStore, InfoBoxVars, LoadoutStore, StreamerMode, UptimeTracker,
+    render_template,
+};
 use crate::features::styled_text::from_mod_text;
 use crate::features::territory_sync::TerritorySync;
 use crate::features::tm_sales::TradeSales;
 use crate::features::trade_market_ui::{self, TradeMarketState};
+use crate::features::war_tracker::{RangeRing, RangeVisualizer, WarTracker, parse_range_arg};
 use crate::features::world_map_screen::{MAP_KEY, MOD_ID, MapAction, WorldMapScreen};
 use crate::features::ws_sync::{PeerMember, WsSync};
 use crate::features::wynn_menu::{
@@ -73,6 +88,8 @@ use crate::features::{
 /// A standing player's eyes above their feet.
 const EYE_HEIGHT: f64 = 1.62;
 const LEFT_BUTTON: i32 = 0;
+/// GLFW's shift bit.
+const SHIFT: u32 = 1;
 const PROFILES_FILE: &str = "profiles.toml";
 /// The time between two counts of the emeralds carried, for the HUD.
 const EMERALD_TICKS: u64 = 20;
@@ -82,6 +99,16 @@ const MAX_SHARED_ITEMS: usize = 4;
 const BANK_PAGE_TICKS: u64 = 4;
 /// How long the HUD shows a profession after its last XP.
 const PROFESSION_HUD_MS: u64 = 5 * 60 * 1_000;
+/// The range ring of a radius that isn't a known effect's.
+const RANGE_COLOR: u32 = 0xFF55_FFFF;
+const LOADOUT_SLOTS: [(&str, EquipmentSlot); 6] = [
+    ("Helmet", EquipmentSlot::Head),
+    ("Chestplate", EquipmentSlot::Chest),
+    ("Leggings", EquipmentSlot::Legs),
+    ("Boots", EquipmentSlot::Feet),
+    ("Main hand", EquipmentSlot::MainHand),
+    ("Off hand", EquipmentSlot::OffHand),
+];
 const MENTION_SOUND: &str = "minecraft:entity.experience_orb.pickup";
 
 /// Which of the mod's screens is on Horizon's mod screen.
@@ -93,6 +120,18 @@ enum ActiveModScreen {
     WorldMap,
     ItemGuide,
     WynnMenu,
+    ContentBook,
+    EmoteWheel,
+    Seaskipper,
+}
+
+/// The HUD's lines of the trackers below, made every tick rather than every frame.
+#[derive(Default)]
+struct HudLines {
+    war: Vec<String>,
+    class: Vec<String>,
+    notifications: Vec<String>,
+    infoboxes: Vec<String>,
 }
 
 struct Shared {
@@ -165,6 +204,26 @@ struct Shared {
     /// Closes the mod's screen on the next tick: the hooks that ask for it can't.
     pending_close: bool,
     ws_sync: WsSync,
+    class_trackers: ClassTrackers,
+    /// The class `class_trackers` is about.
+    tracked_class: Option<CharacterClass>,
+    war_tracker: WarTracker,
+    range_vis: RangeVisualizer,
+    content_book: ContentBookScreen,
+    notifications: GameNotifications,
+    msg_filter: MessageFilterRules,
+    aliases: AliasStore,
+    /// Why the aliases' file couldn't be read: it is then not written over.
+    aliases_error: Option<String>,
+    streamer: StreamerMode,
+    uptime: UptimeTracker,
+    infoboxes: InfoBoxStore,
+    loadouts: LoadoutStore,
+    emote_wheel: EmoteWheelScreen,
+    seaskipper: SeaskipperScreen,
+    hud_lines: HudLines,
+    /// Texts to show in the chat with a click to copy them, from hooks that can't write to it.
+    copy_lines: Vec<String>,
 }
 
 impl Default for Shared {
@@ -184,6 +243,11 @@ impl Default for Shared {
 
         // Keep waypoints mutable-ready for future updates.
         let _ = &mut waypoints;
+
+        let (aliases, aliases_error) = match AliasStore::load_from(&alias_path()) {
+            Ok(aliases) => (aliases, None),
+            Err(error) => (AliasStore::default(), Some(error.to_string())),
+        };
 
         Self {
             state,
@@ -243,6 +307,23 @@ impl Default for Shared {
             wynn_menu: WynnMenuScreen::default(),
             pending_close: false,
             ws_sync: WsSync::default(),
+            class_trackers: ClassTrackers::new(),
+            tracked_class: None,
+            war_tracker: WarTracker::default(),
+            range_vis: RangeVisualizer::default(),
+            content_book: ContentBookScreen::default(),
+            notifications: GameNotifications::default(),
+            msg_filter: MessageFilterRules::default(),
+            aliases,
+            aliases_error,
+            streamer: StreamerMode::default(),
+            uptime: UptimeTracker::default(),
+            infoboxes: InfoBoxStore::load_from(&InfoBoxStore::path()),
+            loadouts: LoadoutStore::load_from(&LoadoutStore::path()),
+            emote_wheel: EmoteWheelScreen,
+            seaskipper: SeaskipperScreen,
+            hud_lines: HudLines::default(),
+            copy_lines: Vec::new(),
         }
     }
 }
@@ -356,23 +437,64 @@ impl Shared {
             .map(|item| item_guide::format_shared_item(&item, db))
             .unwrap_or_default();
         // Its characters have no glyphs to select, so a click copies it.
-        let mut style = TextStyle::default();
-        style.click = Some(TextClick::CopyToClipboard(encoded.clone()));
-        let _ = host.chat_line(
-            Text::literal("[Wynntils] Click to copy: ".to_owned() + &encoded).with_style(style),
-        );
+        let _ = host.chat_line(copy_line(&encoded));
         summary
     }
 
     fn map_action(&mut self, host: &dyn ClientHost, action: MapAction) {
         let MapAction::AddWaypoint { name, x, z } = action;
         let y = player_position(host).map_or(64, |[_, y, _]| y.floor() as i32);
+        self.set_waypoint(name, [x, y, z]);
+    }
+
+    /// Sets a waypoint chosen on a screen, in place of the one with the same name.
+    fn set_waypoint(&mut self, name: String, [x, y, z]: [i32; 3]) {
         self.notices
             .push(format!("Waypoint '{name}' added at ({x}, {y}, {z})"));
         self.waypoints
             .add_custom(Waypoint::new(name, x, y, z, WaypointKind::Custom));
         self.refresh_waypoints();
         self.save_config();
+    }
+
+    fn open_content_book(&mut self, player: Option<[f64; 3]>) {
+        self.content_book.set_player(player);
+        self.content_book
+            .set_discoveries(self.quest_compass.discoveries());
+        self.pending_screen = ActiveModScreen::ContentBook;
+    }
+
+    fn book_action(&mut self, action: ContentBookAction) {
+        match action {
+            ContentBookAction::None => {}
+            ContentBookAction::Close => self.pending_close = true,
+            ContentBookAction::SetWaypoint { name, pos } => self.set_waypoint(name, pos),
+        }
+    }
+
+    /// The emote's command is only shown, for the player to copy: the mod sends nothing.
+    fn emote_action(&mut self, action: EmoteAction) {
+        match action {
+            EmoteAction::None => {}
+            EmoteAction::Close => self.pending_close = true,
+            EmoteAction::Selected { label, command } => {
+                self.notices.push(format!("Emote: {label}"));
+                self.copy_lines.push(command.to_owned());
+                self.pending_close = true;
+            }
+        }
+    }
+
+    fn seaskipper_action(&mut self, host: &dyn ClientHost, action: SeaskipperAction) {
+        match action {
+            SeaskipperAction::None => {}
+            SeaskipperAction::Close => self.pending_close = true,
+            SeaskipperAction::SetWaypoint { name, pos: (x, z) } => {
+                let y = player_position(host).map_or(64, |[_, y, _]| y.floor() as i32);
+                self.set_waypoint(name.to_owned(), [x, y, z]);
+                self.pending_close = true;
+            }
+        }
     }
 
     fn menu_action(&mut self, host: &dyn ClientHost, action: MenuAction) {
@@ -439,6 +561,21 @@ impl Shared {
                 self.menu_action(host, action);
                 flow
             }
+            ActiveModScreen::ContentBook => {
+                let (flow, action) = self.content_book.key_pressed(key, modifiers);
+                self.book_action(action);
+                flow
+            }
+            ActiveModScreen::EmoteWheel => {
+                let (flow, action) = self.emote_wheel.key_pressed(key, modifiers);
+                self.emote_action(action);
+                flow
+            }
+            ActiveModScreen::Seaskipper => {
+                let (flow, action) = self.seaskipper.key_pressed(key);
+                self.seaskipper_action(host, action);
+                flow
+            }
             ActiveModScreen::None => return None,
         })
     }
@@ -496,6 +633,24 @@ impl Shared {
             (Screen::WynnMenu, NavIntent::Confirm) => "key.keyboard.enter",
             (Screen::WynnMenu, NavIntent::NextTab) => "key.keyboard.down",
             (Screen::WynnMenu, NavIntent::PrevTab) => "key.keyboard.up",
+
+            (Screen::ContentBook, NavIntent::Move(x, _)) if x < 0.0 => "key.keyboard.page.up",
+            (Screen::ContentBook, NavIntent::Move(x, _)) if x > 0.0 => "key.keyboard.page.down",
+            (Screen::ContentBook, NavIntent::Zoom(notches)) => {
+                let middle = viewport.map(|length| length / 2.0);
+                let notches = f64::from(notches);
+                return self.content_book.mouse_scrolled(middle, notches, viewport);
+            }
+            (Screen::ContentBook, NavIntent::Confirm) => "key.keyboard.enter",
+            (Screen::ContentBook, NavIntent::NextTab) => "key.keyboard.tab",
+            (Screen::ContentBook, NavIntent::PrevTab) => {
+                return self
+                    .screen_key(host, screen, "key.keyboard.tab", SHIFT)
+                    .unwrap_or(Flow::Continue);
+            }
+
+            // Both are picked from with the pointer.
+            (Screen::EmoteWheel | Screen::Seaskipper, _) => return Flow::Continue,
 
             (_, NavIntent::Move(x, y)) => gamepad_nav::arrow_key(x, y),
             // A click where the pointer is, or its wheel.
@@ -619,6 +774,10 @@ impl Shared {
                 self.bombs.record(bomb);
             }
             self.territory_alerts.observe(plain, now_secs);
+            self.war_tracker.observe_chat(plain, now_ms);
+            if let Some(alert) = self.class_trackers.observe_chat(plain, now_ms) {
+                self.notices.push(alert);
+            }
             if self.professions.on_chat(plain) {
                 self.last_profession_ms = Some(now_ms);
             }
@@ -684,12 +843,256 @@ impl Shared {
     /// Replaces the waypoint of the last death.
     fn record_death(&mut self, wp: Waypoint) {
         self.notices.push(format!(
-            "You died: waypoint '{}' set at ({}, {}, {})",
-            wp.name, wp.x, wp.y, wp.z
+            "You died: waypoint '{}' set at ({})",
+            wp.name,
+            self.own_coords([wp.x, wp.y, wp.z])
         ));
         self.waypoints.add_custom(wp);
         self.refresh_waypoints();
         self.save_config();
+    }
+
+    /// A position of the player as the mod writes it: hidden in Streamer Mode.
+    fn own_coords(&self, [x, y, z]: [i32; 3]) -> String {
+        self.streamer.redact_coords(&format!("{x}, {y}, {z}"))
+    }
+
+    /// The lines of `/wynn status`, less what Streamer Mode hides.
+    fn status_lines(&self) -> Vec<String> {
+        let mut lines = self.state.status();
+        for line in &mut lines {
+            if let Some(world) = line.strip_prefix("World: ") {
+                *line = format!("World: {}", self.streamer.redact_world(world));
+            } else if let Some(coords) = line.strip_prefix("Position: ") {
+                *line = format!("Position: {}", self.streamer.redact_coords(coords));
+            }
+        }
+        lines
+    }
+
+    /// The war tracker's `lines`, with its tower's guild hidden in Streamer Mode.
+    fn redact_war(&self, mut lines: Vec<String>) -> Vec<String> {
+        if let Some(war) = self.war_tracker.war() {
+            let guild = format!("[{}]", war.current.guild);
+            let shown = self.streamer.redact_guild(&guild);
+            if shown != guild {
+                for line in &mut lines {
+                    *line = line.replace(&guild, shown);
+                }
+            }
+        }
+        lines
+    }
+
+    /// The HUD's view, less what Streamer Mode hides.
+    fn hud_view(&self) -> Option<Arc<HudView>> {
+        let view = self.state.hud()?;
+        Some(match self.streamer.redact_view(&view, self.state.world()) {
+            Cow::Borrowed(_) => view,
+            Cow::Owned(hidden) => Arc::new(hidden),
+        })
+    }
+
+    /// Feeds the war and class trackers with what [`sync::sync`] saw this tick.
+    fn feed_trackers(&mut self, seen: &sync::Seen) {
+        let now_ms = self.now_ms();
+        let class = self.state.character_class();
+        if class.is_some() && class != self.tracked_class {
+            // Not when the first class is read: what was seen before is about it.
+            if self.tracked_class.is_some() {
+                self.class_trackers.clear();
+            }
+            self.tracked_class = class;
+        }
+        if let Some(world) = self.state.world()
+            && self.uptime.world() != Some(world)
+        {
+            if self.uptime.world().is_some() {
+                self.class_trackers.clear();
+                self.war_tracker.reset();
+            }
+            self.uptime.on_world_change(world, now_ms);
+        }
+
+        if seen.title != self.last_title {
+            // Only once each: a warning's countdown starts when it is read.
+            for line in seen.title.iter().flatten() {
+                self.war_tracker.observe_chat(line, now_ms);
+            }
+            if let Some(subtitle) = &seen.subtitle {
+                self.class_trackers.observe_subtitle(subtitle);
+            }
+        }
+        if let Some(line) = &seen.action_bar {
+            self.class_trackers.observe_actionbar(line, now_ms);
+        }
+        if let Some(bars) = &seen.boss_bars {
+            // Gone along with its bar.
+            self.class_trackers.clear_distortion();
+            for name in bars {
+                self.war_tracker.observe_bossbar(name, now_ms);
+                self.class_trackers.observe_bossbar(name);
+            }
+        }
+        if let Some(footer) = &seen.footer {
+            self.class_trackers.observe_status_footer(footer, now_ms);
+        }
+        self.class_trackers.prune(now_ms);
+        self.notifications.prune(now_ms);
+    }
+
+    /// Forgets what is about the server left.
+    fn reset_trackers(&mut self) {
+        self.class_trackers.clear();
+        self.tracked_class = None;
+        self.war_tracker.reset();
+        self.uptime = UptimeTracker::default();
+        self.notifications = GameNotifications::default();
+        self.hud_lines = HudLines::default();
+    }
+
+    fn update_hud_lines(&mut self, host: &dyn ClientHost) {
+        if !self.state.hud_enabled() {
+            self.hud_lines = HudLines::default();
+            return;
+        }
+        let now_ms = self.now_ms();
+        self.hud_lines = HudLines {
+            war: self.redact_war(self.war_tracker.hud_lines(now_ms)),
+            class: self.class_trackers.hud_lines(now_ms),
+            notifications: self
+                .notifications
+                .active(now_ms)
+                .map(|notification| notification.text.clone())
+                .collect(),
+            infoboxes: self.infobox_lines(host),
+        };
+    }
+
+    fn infobox_lines(&self, host: &dyn ClientHost) -> Vec<String> {
+        if self.infoboxes.boxes().is_empty() {
+            return Vec::new();
+        }
+        let now_ms = self.now_ms();
+        let position = player_position(host).map(|at| at.map(|axis| axis.floor() as i32));
+        let territory = position.and_then(|[x, _, z]| self.territory_sync.index.find_at(x, z));
+        let (hp, max_hp) = self.state.health().unzip();
+        let (mana, max_mana) = self.state.mana().unzip();
+        let vars = InfoBoxVars {
+            hp,
+            max_hp,
+            mana,
+            max_mana,
+            world: self
+                .state
+                .world()
+                .map(|world| self.streamer.redact_world(world).to_owned()),
+            territory: territory.map(|territory| territory.name.clone()),
+            emeralds: self.emeralds_held.map(|held| EmeraldAmount(held).compact()),
+            dps: Some(format!("{:.0}", self.live_trackers.combat.dps(now_ms))),
+            coords: position.map(|at| self.own_coords(at)),
+            uptime: self.uptime.time_on_world(now_ms),
+        };
+        let boxes = self.infoboxes.boxes().iter();
+        boxes
+            .map(|infobox| render_template(&infobox.template, &vars))
+            .collect()
+    }
+
+    /// Whether a chat line is dropped, or moved to the HUD when there is one to show it.
+    fn divert_chat(&mut self, plain: &str) -> bool {
+        if self.msg_filter.should_hide(plain) {
+            return true;
+        }
+        let redirected = self.state.hud().is_some() && classify_redirect(plain).is_some();
+        if redirected {
+            let now_ms = self.now_ms();
+            self.notifications.push(clean(plain), now_ms);
+        }
+        redirected
+    }
+
+    fn set_filter(&mut self, rule: FilterRule, hide: bool) -> String {
+        let filter = &mut self.msg_filter;
+        *match rule {
+            FilterRule::Welcome => &mut filter.hide_welcome,
+            FilterRule::LevelUp => &mut filter.hide_level_up,
+            FilterRule::PartyFinder => &mut filter.hide_party_finder,
+            FilterRule::Tips => &mut filter.hide_system_tips,
+        } = hide;
+        let state = if hide { "hidden" } else { "shown" };
+        format!("{} {state} in the chat", rule.label())
+    }
+
+    fn set_range(&mut self, typed: &str) -> String {
+        let radius = match parse_range_arg(typed) {
+            Ok(Some(radius)) => radius,
+            Ok(None) => {
+                self.range_vis.rings.clear();
+                return "Range ring off".to_owned();
+            }
+            Err(error) => return error,
+        };
+        let known = [RangeRing::totem(), RangeRing::aura()];
+        let ring = known
+            .into_iter()
+            .find(|ring| ring.radius == radius)
+            .unwrap_or_else(|| RangeRing::new(radius, RANGE_COLOR, "Custom"));
+        let answer = format!("{} range ring: {radius} blocks", ring.label);
+        self.range_vis.rings = vec![ring];
+        answer
+    }
+
+    fn add_alias(&mut self, name: &str, target: &str) -> String {
+        if !self.aliases.set(name, target) {
+            return "An alias is a word without '/', then its command".to_owned();
+        }
+        let command = self.aliases.resolve(name).unwrap_or_default();
+        self.save_aliases(format!("Alias '{name}' is /{command}"))
+    }
+
+    /// `answer`, or why the aliases couldn't be saved.
+    fn save_aliases(&self, answer: String) -> String {
+        let saved = match &self.aliases_error {
+            Some(error) => Err(error.clone()),
+            None => self
+                .aliases
+                .save_to(&alias_path())
+                .map_err(|error| error.to_string()),
+        };
+        or_not_saved(answer, saved)
+    }
+
+    fn save_infoboxes(&self, answer: String) -> String {
+        or_not_saved(answer, self.infoboxes.save_to(&InfoBoxStore::path()))
+    }
+
+    fn save_loadouts(&self, answer: String) -> String {
+        or_not_saved(answer, self.loadouts.save_to(&LoadoutStore::path()))
+    }
+
+    /// Saves the armor worn and the items held as the loadout `name`.
+    fn save_loadout(&mut self, host: &dyn ClientHost, name: String) -> String {
+        let slots: Vec<(String, String)> = LOADOUT_SLOTS
+            .into_iter()
+            .filter_map(|(label, slot)| {
+                let item = host.local_equipment(slot)?.display_name_plain(host)?;
+                Some((label.to_owned(), clean(&item)))
+            })
+            .collect();
+        if slots.is_empty() {
+            return "Nothing is equipped".to_owned();
+        }
+        let class = self.state.character_class();
+        let answer = format!("Loadout '{name}' saved with {} items", slots.len());
+        self.loadouts.insert(BuildLoadout {
+            name,
+            class: class
+                .map_or("Unknown class", CharacterClass::name)
+                .to_owned(),
+            slots,
+        });
+        self.save_loadouts(answer)
     }
 
     fn track_chat(&mut self, plain: &str) {
@@ -780,6 +1183,39 @@ fn player_position(host: &dyn ClientHost) -> Option<[f64; 3]> {
         .map(|[x, y, z]| [x, y - EYE_HEIGHT, z])
 }
 
+/// Where the player's feet are for what is drawn in the world: from the camera, which moves every
+/// frame, unless it is away from the player as in third person.
+fn feet_position(host: &dyn ClientHost) -> Option<[f64; 3]> {
+    let eased = player_position(host);
+    let player = host
+        .local_player()
+        .and_then(|player| EntityRef::from(player).position(host));
+    let (Some(near), Some(at)) = (eased, player) else {
+        return player.or(eased);
+    };
+    let away = (near[0] - at[0]).hypot(near[2] - at[2]);
+    // The height is the player's: the camera's changes when sneaking.
+    Some(if away < 1.5 {
+        [near[0], at[1], near[2]]
+    } else {
+        at
+    })
+}
+
+/// A chat line of the player's own that copies `text` when clicked.
+fn copy_line(text: &str) -> Text {
+    let mut style = TextStyle::default();
+    style.click = Some(TextClick::CopyToClipboard(text.to_owned()));
+    Text::literal(format!("[Wynntils] Click to copy: {text}")).with_style(style)
+}
+
+fn or_not_saved<E: std::fmt::Display>(answer: String, saved: Result<(), E>) -> String {
+    match saved {
+        Ok(()) => answer,
+        Err(error) => format!("{answer}, but not saved: {error}"),
+    }
+}
+
 fn player_name(host: &dyn ClientHost) -> Option<String> {
     host.local_player()?.name(host)
 }
@@ -860,7 +1296,14 @@ impl Hooks for WynntilsMod {
             host.mod_screen_close(MOD_ID);
         }
         let shared = &mut *self.shared();
-        let title = sync::sync(host, &mut shared.state, shared.ticks);
+        let seen = sync::sync(host, &mut shared.state, shared.ticks);
+        if shared.state.on_wynncraft() {
+            shared.feed_trackers(&seen);
+            shared.update_hud_lines(host);
+        } else {
+            shared.reset_trackers();
+        }
+        let title = seen.title;
         if title != shared.last_title {
             if let Some([title, subtitle]) = &title {
                 shared.quest_compass.on_title(title, subtitle);
@@ -903,6 +1346,9 @@ impl Hooks for WynntilsMod {
             // Short lines, which are never refused.
             let _ = host.chat_line(Text::literal(format!("[Wynntils] {line}")));
         }
+        for text in shared.copy_lines.drain(..) {
+            let _ = host.chat_line(copy_line(&text));
+        }
     }
 
     fn client_chat_received(
@@ -916,6 +1362,8 @@ impl Hooks for WynntilsMod {
             if shared.state.on_wynncraft() {
                 let styled = from_mod_text(event.message);
                 shared.state.update_action_bar_styled(Some(&styled));
+                let now_ms = shared.now_ms();
+                shared.class_trackers.observe_actionbar(&plain, now_ms);
             }
             shared.last_overlay_chat = Some(plain);
             return Flow::Continue;
@@ -930,6 +1378,10 @@ impl Hooks for WynntilsMod {
                 shared.quest_compass.on_chat(&plain);
                 let now_secs = result.message.timestamp_secs;
                 shared.tm_sales.on_chat(&plain, now_secs);
+            }
+            // Last, so that everything above has read the line.
+            if event.player_message.is_none() && shared.divert_chat(&plain) {
+                return Flow::Cancel;
             }
             match result.decision {
                 FilterDecision::Hide => return Flow::Cancel,
@@ -1017,7 +1469,7 @@ impl Hooks for WynntilsMod {
             let vignettes = &mut shared.vignettes;
             draw_vignettes(event.draw, width, height, &shared.state, now_ms, vignettes);
         }
-        let Some(view) = shared.state.hud() else {
+        let Some(view) = shared.hud_view() else {
             return;
         };
         let layout = shared.hud_editor.layout();
@@ -1034,7 +1486,8 @@ impl Hooks for WynntilsMod {
             if territory.guild_name.is_empty() {
                 "Unclaimed".to_owned()
             } else {
-                format!("{} [{}]", territory.guild_name, territory.guild_prefix)
+                let guild = format!("{} [{}]", territory.guild_name, territory.guild_prefix);
+                shared.streamer.redact_guild(&guild).to_owned()
             }
         });
         let held = shared
@@ -1056,6 +1509,10 @@ impl Hooks for WynntilsMod {
             .then(|| shared.stopwatch.format_elapsed(now_ms));
         let war_alert = shared.territory_alerts.hud_summary(now_secs);
         let bombs = shared.bombs.hud_summary(now_secs);
+        let bombs = bombs.as_deref().map(|line| {
+            let world = shared.state.world();
+            shared.streamer.redact_world_in(line, world)
+        });
         let profession = shared
             .last_profession_ms
             .filter(|&last| now_ms.saturating_sub(last) < PROFESSION_HUD_MS)
@@ -1075,8 +1532,12 @@ impl Hooks for WynntilsMod {
             war_alert: war_alert.as_deref(),
             bombs: bombs.as_deref(),
             profession: profession.as_deref(),
+            war_lines: &shared.hud_lines.war,
+            class_lines: &shared.hud_lines.class,
+            infoboxes: &shared.hud_lines.infoboxes,
         };
         hud::draw_with_layout_extras(event.draw, &view, layout, &extras);
+        hud::draw_notifications(event.draw, &shared.hud_lines.notifications);
     }
 
     fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>) {
@@ -1154,7 +1615,7 @@ impl Hooks for WynntilsMod {
             ActiveModScreen::None => {}
             ActiveModScreen::HudEditor => {
                 shared.last_viewport = event.draw.size();
-                let view = shared.state.hud();
+                let view = shared.hud_view();
                 shared
                     .hud_editor
                     .draw(event.draw, event.screen, view.as_deref());
@@ -1186,6 +1647,21 @@ impl Hooks for WynntilsMod {
                 shared
                     .wynn_menu
                     .draw(event.draw, event.screen.mouse, &shared.config);
+            }
+            ActiveModScreen::ContentBook => {
+                shared.last_viewport = event.draw.size();
+                shared.content_book.draw(event.draw, event.screen.mouse);
+            }
+            ActiveModScreen::EmoteWheel => {
+                shared.last_viewport = event.draw.size();
+                shared.emote_wheel.draw(event.draw, event.screen.mouse);
+            }
+            ActiveModScreen::Seaskipper => {
+                shared.last_viewport = event.draw.size();
+                let player = player_position(host);
+                shared
+                    .seaskipper
+                    .draw(event.draw, event.screen.mouse, player);
             }
         }
     }
@@ -1226,6 +1702,29 @@ impl Hooks for WynntilsMod {
                 shared.menu_action(host, action);
                 return flow;
             }
+            ActiveModScreen::ContentBook => {
+                let (flow, action) =
+                    shared
+                        .content_book
+                        .mouse_pressed(mouse, event.button, viewport);
+                shared.book_action(action);
+                return flow;
+            }
+            ActiveModScreen::EmoteWheel => {
+                let (flow, action) =
+                    shared
+                        .emote_wheel
+                        .mouse_pressed(mouse, event.button, viewport);
+                shared.emote_action(action);
+                return flow;
+            }
+            ActiveModScreen::Seaskipper => {
+                let (flow, action) = shared
+                    .seaskipper
+                    .mouse_pressed(mouse, event.button, viewport);
+                shared.seaskipper_action(host, action);
+                return flow;
+            }
             ActiveModScreen::None => {}
         }
         if shared.state.on_wynncraft() {
@@ -1262,9 +1761,12 @@ impl Hooks for WynntilsMod {
                     .world_map
                     .mouse_dragged(mouse, event.button, viewport)
             }
-            ActiveModScreen::ItemGuide | ActiveModScreen::WynnMenu | ActiveModScreen::None => {
-                Flow::Continue
-            }
+            ActiveModScreen::ItemGuide
+            | ActiveModScreen::WynnMenu
+            | ActiveModScreen::ContentBook
+            | ActiveModScreen::EmoteWheel
+            | ActiveModScreen::Seaskipper
+            | ActiveModScreen::None => Flow::Continue,
         }
     }
 
@@ -1277,7 +1779,11 @@ impl Hooks for WynntilsMod {
         match shared.screen_of(host) {
             ActiveModScreen::HudEditor => shared.hud_editor.mouse_released(event.button),
             ActiveModScreen::WorldMap => shared.world_map.mouse_released(event.button),
-            ActiveModScreen::ItemGuide | ActiveModScreen::WynnMenu => Flow::Continue,
+            ActiveModScreen::ItemGuide
+            | ActiveModScreen::WynnMenu
+            | ActiveModScreen::ContentBook
+            | ActiveModScreen::EmoteWheel
+            | ActiveModScreen::Seaskipper => Flow::Continue,
             ActiveModScreen::None => shared.search.mouse_released(event.button),
         }
     }
@@ -1295,9 +1801,14 @@ impl Hooks for WynntilsMod {
             ActiveModScreen::ItemGuide => {
                 shared.item_guide.mouse_scrolled(mouse, notches, viewport)
             }
-            ActiveModScreen::HudEditor | ActiveModScreen::WynnMenu | ActiveModScreen::None => {
-                Flow::Continue
+            ActiveModScreen::ContentBook => {
+                shared.content_book.mouse_scrolled(mouse, notches, viewport)
             }
+            ActiveModScreen::HudEditor
+            | ActiveModScreen::WynnMenu
+            | ActiveModScreen::EmoteWheel
+            | ActiveModScreen::Seaskipper
+            | ActiveModScreen::None => Flow::Continue,
         }
     }
 
@@ -1339,6 +1850,9 @@ impl Hooks for WynntilsMod {
         match shared.screen_of(host) {
             ActiveModScreen::WorldMap => return shared.world_map.char_typed(event.c),
             ActiveModScreen::ItemGuide => return shared.item_guide.char_typed(event.c),
+            ActiveModScreen::ContentBook => return shared.content_book.char_typed(event.c),
+            // Not for the search bar of a container.
+            ActiveModScreen::EmoteWheel | ActiveModScreen::Seaskipper => return Flow::Continue,
             ActiveModScreen::HudEditor | ActiveModScreen::WynnMenu | ActiveModScreen::None => {}
         }
         if shared.state.on_wynncraft() {
@@ -1428,7 +1942,7 @@ impl Hooks for WynntilsMod {
         }
     }
 
-    fn render_level_stage(&self, _: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
+    fn render_level_stage(&self, host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
         let shared = self.shared();
         if shared.state.on_wynncraft() {
             world_render::draw_level(
@@ -1437,6 +1951,11 @@ impl Hooks for WynntilsMod {
                 shared.lootrun.active(),
                 shared.config.show_waypoints_3d,
             );
+            if !shared.range_vis.rings.is_empty()
+                && let Some(at) = feet_position(host)
+            {
+                world_render::draw_ranges(event, at, &shared.range_vis);
+            }
         }
     }
 
@@ -1552,8 +2071,9 @@ impl Hooks for WynntilsMod {
                     z.floor() as i32,
                     WaypointKind::Custom,
                 );
-                let msg = format!("Waypoint '{name}' added at ({}, {}, {})", wp.x, wp.y, wp.z);
                 let mut shared = self.shared();
+                let at = shared.own_coords([wp.x, wp.y, wp.z]);
+                let msg = format!("Waypoint '{name}' added at ({at})");
                 shared.waypoints.add_custom(wp);
                 shared.refresh_waypoints();
                 shared.save_config();
@@ -1614,7 +2134,14 @@ impl Hooks for WynntilsMod {
             WynnCommand::Emeralds => self.shared().emeralds(host),
             WynnCommand::Territory => {
                 let shared = self.shared();
-                commands::format_territory(&shared.territory_sync.index, Some(invocation.position))
+                let index = &shared.territory_sync.index;
+                let mut lines = commands::format_territory(index, Some(invocation.position));
+                for line in &mut lines {
+                    if let Some(guild) = line.strip_prefix("Held by ") {
+                        *line = format!("Held by {}", shared.streamer.redact_guild(guild));
+                    }
+                }
+                lines
             }
             WynnCommand::TerritoryRefresh => {
                 match self.shared().territory_sync.request_refresh(host) {
@@ -1720,6 +2247,98 @@ impl Hooks for WynntilsMod {
             WynnCommand::WsStatus => {
                 let shared = self.shared();
                 shared.ws_sync.format_status(shared.now_secs())
+            }
+            WynnCommand::Status => self.shared().status_lines(),
+            WynnCommand::ClassStatus => {
+                let shared = self.shared();
+                shared.class_trackers.format_status(shared.now_ms())
+            }
+            WynnCommand::War => {
+                let shared = self.shared();
+                let lines = shared.war_tracker.format_war_status(shared.now_ms());
+                shared.redact_war(lines)
+            }
+            WynnCommand::Range(typed) => vec![self.shared().set_range(&typed)],
+            WynnCommand::Book => {
+                self.shared().open_content_book(Some(invocation.position));
+                Vec::new()
+            }
+            WynnCommand::Transcribe(text) => {
+                let _ = host.chat_line(copy_line(&transcribe_input(&text)));
+                Vec::new()
+            }
+            WynnCommand::AliasAdd(Ok((name, target))) => {
+                vec![self.shared().add_alias(&name, &target)]
+            }
+            WynnCommand::AliasRemove(name) => {
+                let mut shared = self.shared();
+                vec![if shared.aliases.remove(&name) {
+                    shared.save_aliases(format!("Alias '{name}' removed"))
+                } else {
+                    format!("No alias named '{name}'")
+                }]
+            }
+            WynnCommand::AliasList => {
+                let lines = self.shared().aliases.format_list();
+                commands::or_none(lines, "No aliases: /wynn alias add <name> <command>")
+            }
+            WynnCommand::Filter(rule, hide) => vec![self.shared().set_filter(rule, hide)],
+            WynnCommand::Streamer(on) => {
+                self.shared().streamer.enabled = on;
+                vec![if on {
+                    "Streamer Mode on until the game closes: the mod hides your world, \
+                     coordinates and guilds"
+                        .to_owned()
+                } else {
+                    "Streamer Mode off".to_owned()
+                }]
+            }
+            WynnCommand::Uptime => {
+                let shared = self.shared();
+                shared
+                    .uptime
+                    .format_uptime(shared.now_ms(), &shared.streamer)
+            }
+            WynnCommand::InfoBoxAdd(Ok((name, template))) => {
+                let mut shared = self.shared();
+                shared.infoboxes.set(&name, &template);
+                vec![shared.save_infoboxes(format!("InfoBox '{name}' added"))]
+            }
+            WynnCommand::AliasAdd(Err(error)) | WynnCommand::InfoBoxAdd(Err(error)) => vec![error],
+            WynnCommand::InfoBoxRemove(name) => {
+                let mut shared = self.shared();
+                vec![if shared.infoboxes.remove(&name) {
+                    shared.save_infoboxes(format!("InfoBox '{name}' removed"))
+                } else {
+                    format!("No InfoBox named '{name}'")
+                }]
+            }
+            WynnCommand::InfoBoxList => {
+                let shared = self.shared();
+                let boxes = shared.infoboxes.boxes().iter();
+                let lines = boxes
+                    .map(|b| format!("{}: {}", b.name, b.template))
+                    .collect();
+                commands::or_none(lines, "No InfoBoxes: /wynn infobox add <name> <template>")
+            }
+            WynnCommand::LoadoutSave(name) => vec![self.shared().save_loadout(host, name)],
+            WynnCommand::LoadoutList => self.shared().loadouts.format_list(),
+            WynnCommand::LoadoutShow(name) => self.shared().loadouts.format_detail(&name),
+            WynnCommand::LoadoutDelete(name) => {
+                let mut shared = self.shared();
+                vec![if shared.loadouts.remove(&name) {
+                    shared.save_loadouts(format!("Loadout '{name}' deleted"))
+                } else {
+                    format!("No loadout named '{name}'")
+                }]
+            }
+            WynnCommand::Emotes => {
+                self.shared().pending_screen = ActiveModScreen::EmoteWheel;
+                Vec::new()
+            }
+            WynnCommand::Seaskipper => {
+                self.shared().pending_screen = ActiveModScreen::Seaskipper;
+                Vec::new()
             }
             other => {
                 let mut shared = self.shared();

@@ -164,8 +164,8 @@ impl QuestCompass {
         self.persist(found)
     }
 
-    #[cfg(test)]
-    fn discoveries(&self) -> &DiscoveryTracker {
+    /// The discoveries found so far.
+    pub fn discoveries(&self) -> &DiscoveryTracker {
         &self.discoveries
     }
 

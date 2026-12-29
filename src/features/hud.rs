@@ -79,6 +79,12 @@ pub struct HudExtras<'a> {
     pub bombs: Option<&'a str>,
     /// The XP of the profession in use.
     pub profession: Option<&'a str>,
+    /// The war being fought, and its tower's effects.
+    pub war_lines: &'a [String],
+    /// The totems, shields, cooldowns and other class trackers.
+    pub class_lines: &'a [String],
+    /// The player's own InfoBoxes.
+    pub infoboxes: &'a [String],
 }
 
 /// One row of a panel, with its color. Only lines put together for this frame are owned.
@@ -183,6 +189,26 @@ pub fn draw_with_layout_extras(
     }
 }
 
+/// Draws the short-lived notifications above the middle of the screen, oldest first, between the
+/// overlays on both sides.
+pub fn draw_notifications(draw: &mut dyn DrawContext, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let [width, height] = draw.size();
+    let room = (width - 360.0).clamp(BAR_WIDTH, 300.0);
+    let rows = wrap_rows(draw, text_rows(lines, SPELL_TEXT), room);
+    let [rows_width, rows_height] = content_size(draw, &rows);
+    let panel_width = rows_width + PADDING * 2.0;
+    let panel = [
+        ((width - panel_width) / 2.0).floor(),
+        (height / 6.0).floor(),
+        panel_width,
+        rows_height + PADDING * 2.0,
+    ];
+    draw_panel(draw, panel, &rows, 1.0, 1.0);
+}
+
 fn status_rows(view: &HudView) -> Vec<Row<'_>> {
     let bars = [(&view.health, HEALTH), (&view.mana, MANA)];
     let bars = bars
@@ -204,7 +230,9 @@ fn overlay_rows<'a>(view: &'a HudView, extras: &HudExtras<'a>, id: &str) -> Vec<
         }
         overlay_layout::RAID => tracker_row(view, false).into_iter().collect(),
         overlay_layout::BUFFS => {
-            let mut rows = buff_rows(view);
+            let mut rows = text_rows(extras.war_lines, ALERT_TEXT);
+            rows.extend(buff_rows(view, extras));
+            rows.extend(text_rows(extras.class_lines, TRACKER_TEXT));
             rows.extend(activity_rows(extras));
             rows
         }
@@ -265,10 +293,23 @@ fn quest_rows<'a>(view: &'a HudView, extras: &HudExtras<'a>) -> Vec<Row<'a>> {
     rows
 }
 
-/// The powder and awakened charges, and the sprint or breath meter.
-fn buff_rows(view: &HudView) -> Vec<Row<'_>> {
+fn text_rows(lines: &[String], color: u32) -> Vec<Row<'_>> {
+    lines
+        .iter()
+        .map(|line| Row::line(line.as_str(), color))
+        .collect()
+}
+
+/// The powder and awakened charges, and the sprint or breath meter. The class trackers have a line
+/// for the powder too, which then stands in for this one.
+fn buff_rows<'a>(view: &'a HudView, extras: &HudExtras<'a>) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
+    let tracked = extras
+        .class_lines
+        .iter()
+        .any(|line| line.contains(" special: "));
     if let Some(powder) = view.powder
+        && !tracked
         && let Some(element) = powder.element
     {
         let name = match element {
@@ -315,7 +356,7 @@ fn activity_rows<'a>(extras: &HudExtras<'a>) -> impl Iterator<Item = Row<'a>> {
     stopwatch.into_iter().chain(lines)
 }
 
-/// The territory, the guild that holds it, and the chat tab.
+/// The territory, the guild that holds it, the chat tab, and the player's InfoBoxes.
 fn location_rows<'a>(extras: &HudExtras<'a>) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     rows.extend(extras.territory.map(|line| Row::line(line, TEXT)));
@@ -326,6 +367,7 @@ fn location_rows<'a>(extras: &HudExtras<'a>) -> Vec<Row<'a>> {
     );
     let tab = extras.active_chat_tab;
     rows.extend(tab.map(|tab| Row::line(format!("Chat: {tab}"), TRACKER_TEXT)));
+    rows.extend(text_rows(extras.infoboxes, SPELL_TEXT));
     rows
 }
 
@@ -727,7 +769,46 @@ mod tests {
             war_alert: Some("Ragni: war in 1m 05s"),
             bombs: Some("Bombs: 1 | Loot NA1 9m 05s"),
             profession: Some("Mining Lv. 72: +450 XP (900 XP/h)"),
+            ..HudExtras::default()
         }
+    }
+
+    #[test]
+    fn wave_seven_lines_are_shown() {
+        let [war, class, boxes] = [["War: Ragni [AVO]"], ["Fire special: 40%"], ["HP 5/10"]]
+            .map(|lines| lines.map(str::to_owned));
+        let extras = HudExtras {
+            war_lines: &war,
+            class_lines: &class,
+            infoboxes: &boxes,
+            ..HudExtras::default()
+        };
+        let view = HudView {
+            powder: Some(PowderCharge {
+                element: Some(Element::Fire),
+                percent: 40,
+            }),
+            ..HudView::default()
+        };
+        // The powder isn't told twice.
+        assert_eq!(
+            lines(&view, &extras, overlay_layout::BUFFS),
+            ["War: Ragni [AVO]", "Fire special: 40%"]
+        );
+        assert_eq!(lines(&view, &extras, overlay_layout::MINIMAP), ["HP 5/10"]);
+    }
+
+    #[test]
+    fn notifications_are_centered_and_wrapped() {
+        let mut recorder = Recorder::default();
+        draw_notifications(&mut recorder, &[]);
+        assert!(recorder.panels().is_empty());
+        let long = "You don't have enough mana to cast that spell!".to_owned();
+        draw_notifications(&mut recorder, &[long]);
+        let [x, _, width, _] = recorder.panels()[0];
+        assert!(width <= 126.0 && (x + width / 2.0 - 240.0).abs() <= 1.0);
+        assert!(recorder.texts.len() > 1);
+        assert_eq!(recorder.clips, 0);
     }
 
     fn rich_view() -> HudView {

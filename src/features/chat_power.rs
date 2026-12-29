@@ -6,8 +6,6 @@
 //! anchored to the whole line, where Wynntils also checks colours.
 
 #![deny(unsafe_code)]
-// Not wired into the hooks yet.
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;

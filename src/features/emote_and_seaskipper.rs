@@ -3,7 +3,6 @@
 //!
 //! Neither sends anything. Whoever opens them runs the command, sets the waypoint and closes the
 //! screen, as the returned action asks.
-#![allow(dead_code)] // Until the screens are wired up.
 
 use std::f32::consts::{FRAC_PI_4, TAU};
 

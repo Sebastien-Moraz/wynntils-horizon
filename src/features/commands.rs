@@ -70,6 +70,59 @@ pub enum WynnCommand {
     WsConnect(String),
     WsDisconnect,
     WsStatus,
+    ClassStatus,
+    War,
+    /// The radius as typed: see [`crate::features::war_tracker::parse_range_arg`].
+    Range(String),
+    Book,
+    Transcribe(String),
+    /// The alias and its command, or what is wrong with them.
+    AliasAdd(Result<(String, String), String>),
+    AliasRemove(String),
+    AliasList,
+    Filter(FilterRule, bool),
+    Streamer(bool),
+    Uptime,
+    /// The InfoBox's name and template, or what is wrong with them.
+    InfoBoxAdd(Result<(String, String), String>),
+    InfoBoxRemove(String),
+    InfoBoxList,
+    LoadoutSave(String),
+    LoadoutList,
+    LoadoutShow(String),
+    LoadoutDelete(String),
+    Emotes,
+    Seaskipper,
+}
+
+/// The kinds of chat lines `/wynn filter` hides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterRule {
+    Welcome,
+    LevelUp,
+    PartyFinder,
+    Tips,
+}
+
+impl FilterRule {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "welcome" => Self::Welcome,
+            "levelup" => Self::LevelUp,
+            "partyfinder" => Self::PartyFinder,
+            "tips" => Self::Tips,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Welcome => "Welcome messages",
+            Self::LevelUp => "Level-up messages",
+            Self::PartyFinder => "Party Finder messages",
+            Self::Tips => "Tips",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +200,34 @@ const LITERAL_USAGES: &[&str] = &[
     "wynn ws connect <url:text>",
     "wynn ws disconnect",
     "wynn ws status",
+    "wynn class",
+    "wynn war",
+    "wynn range <radius:word>",
+    "wynn book",
+    "wynn transcribe <text:text>",
+    "wynn alias add <name_and_target:text>",
+    "wynn alias remove <name:word>",
+    "wynn alias list",
+    "wynn filter welcome on",
+    "wynn filter welcome off",
+    "wynn filter levelup on",
+    "wynn filter levelup off",
+    "wynn filter partyfinder on",
+    "wynn filter partyfinder off",
+    "wynn filter tips on",
+    "wynn filter tips off",
+    "wynn streamer on",
+    "wynn streamer off",
+    "wynn uptime",
+    "wynn infobox add <name_and_template:text>",
+    "wynn infobox remove <name:word>",
+    "wynn infobox list",
+    "wynn loadout save <name:text>",
+    "wynn loadout list",
+    "wynn loadout show <name:text>",
+    "wynn loadout delete <name:text>",
+    "wynn emotes",
+    "wynn seaskipper",
 ];
 
 pub fn register(commands: &mut Vec<Command>) {
@@ -233,6 +314,32 @@ impl WynnCommand {
             ["wynn", "ws", "connect"] => arg.map(|url| Self::WsConnect(url.to_owned())),
             ["wynn", "ws", "disconnect"] => Some(Self::WsDisconnect),
             ["wynn", "ws", "status"] => Some(Self::WsStatus),
+            ["wynn", "class"] => Some(Self::ClassStatus),
+            ["wynn", "war"] => Some(Self::War),
+            ["wynn", "range"] => arg.map(|radius| Self::Range(radius.to_owned())),
+            ["wynn", "book"] => Some(Self::Book),
+            ["wynn", "transcribe"] => arg.map(|text| Self::Transcribe(text.to_owned())),
+            ["wynn", "alias", "add"] => arg.map(|typed| {
+                Self::AliasAdd(parse_named(typed, "/wynn alias add <name> <command>"))
+            }),
+            ["wynn", "alias", "remove"] => arg.map(|name| Self::AliasRemove(name.to_owned())),
+            ["wynn", "alias", "list"] => Some(Self::AliasList),
+            ["wynn", "filter", rule, switch] => {
+                Some(Self::Filter(FilterRule::from_name(rule)?, on_off(switch)?))
+            }
+            ["wynn", "streamer", switch] => on_off(switch).map(Self::Streamer),
+            ["wynn", "uptime"] => Some(Self::Uptime),
+            ["wynn", "infobox", "add"] => arg.map(|typed| {
+                Self::InfoBoxAdd(parse_named(typed, "/wynn infobox add <name> <template>"))
+            }),
+            ["wynn", "infobox", "remove"] => arg.map(|name| Self::InfoBoxRemove(name.to_owned())),
+            ["wynn", "infobox", "list"] => Some(Self::InfoBoxList),
+            ["wynn", "loadout", "save"] => arg.map(|name| Self::LoadoutSave(name.to_owned())),
+            ["wynn", "loadout", "list"] => Some(Self::LoadoutList),
+            ["wynn", "loadout", "show"] => arg.map(|name| Self::LoadoutShow(name.to_owned())),
+            ["wynn", "loadout", "delete"] => arg.map(|name| Self::LoadoutDelete(name.to_owned())),
+            ["wynn", "emotes"] => Some(Self::Emotes),
+            ["wynn", "seaskipper"] => Some(Self::Seaskipper),
             _ => None,
         }
     }
@@ -280,6 +387,23 @@ fn parse_page_name(typed: &str) -> Result<(u16, String), String> {
     match name.trim() {
         "" => Err("Give the page a name: /wynn bank name <page> <name>".to_owned()),
         name => Ok((page, name.to_owned())),
+    }
+}
+
+/// Reads a name of one word, then the rest of the line.
+fn parse_named(typed: &str, usage: &str) -> Result<(String, String), String> {
+    typed
+        .trim()
+        .split_once(char::is_whitespace)
+        .map(|(name, rest)| (name.to_owned(), rest.trim_start().to_owned()))
+        .ok_or_else(|| format!("Usage: {usage}"))
+}
+
+fn on_off(switch: &str) -> Option<bool> {
+    match switch {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
     }
 }
 
@@ -561,6 +685,52 @@ mod tests {
         );
         assert_eq!(parse("wynn stopwatch lap", None), None);
         assert_eq!(parse("wynn config export", None), None);
+    }
+
+    #[test]
+    fn wave_seven_paths() {
+        let parse = |line, arg| WynnCommand::from_parts(&literals(line), arg);
+        for (line, command) in [
+            ("wynn class", WynnCommand::ClassStatus),
+            ("wynn war", WynnCommand::War),
+            ("wynn book", WynnCommand::Book),
+            ("wynn alias list", WynnCommand::AliasList),
+            (
+                "wynn filter levelup on",
+                WynnCommand::Filter(FilterRule::LevelUp, true),
+            ),
+            (
+                "wynn filter tips off",
+                WynnCommand::Filter(FilterRule::Tips, false),
+            ),
+            ("wynn streamer on", WynnCommand::Streamer(true)),
+            ("wynn uptime", WynnCommand::Uptime),
+            ("wynn emotes", WynnCommand::Emotes),
+            ("wynn seaskipper", WynnCommand::Seaskipper),
+        ] {
+            assert_eq!(parse(line, None), Some(command), "{line}");
+        }
+        assert_eq!(
+            parse("wynn alias add", Some("gm  /guild members")),
+            Some(WynnCommand::AliasAdd(Ok((
+                "gm".into(),
+                "/guild members".into()
+            ))))
+        );
+        assert_eq!(
+            parse("wynn infobox add", Some("hp HP {hp}/{max_hp}")),
+            Some(WynnCommand::InfoBoxAdd(Ok((
+                "hp".into(),
+                "HP {hp}/{max_hp}".into()
+            ))))
+        );
+        assert!(matches!(
+            parse("wynn infobox add", Some("hp")),
+            Some(WynnCommand::InfoBoxAdd(Err(_)))
+        ));
+        assert_eq!(parse("wynn filter foo on", None), None);
+        assert_eq!(parse("wynn streamer maybe", None), None);
+        assert_eq!(parse("wynn range", None), None);
     }
 
     #[test]
