@@ -1,7 +1,8 @@
 //! The fullscreen world map, drawn over Horizon's mod screen of [`MOD_ID`].
 //!
 //! The camera and the layer filter come from [`crate::core::world_map`]. A screen pixel is a GUI
-//! pixel, the map is north up and covers the whole window.
+//! pixel and the map is north up. The camera is that of the whole window, of which the map shows
+//! only the part [`Layout::map`]: everything on it is clipped to that, and the bars go on top.
 
 use std::cell::{Cell, RefCell};
 
@@ -10,9 +11,12 @@ use mod_api::{DrawContext, Flow, ScreenView};
 use crate::core::map_tiles::{Camera, ScreenRect, TileGrid, WorldRect as TileBounds};
 use crate::core::search::SearchBox;
 use crate::core::territories::{Territory, TerritoryIndex};
-use crate::core::waypoints::{Waypoint, WaypointKind, builtin_pois};
-use crate::core::world_map::{MapCamera, MapInput, MapLayer, PoiFilter, Viewport};
+use crate::core::waypoints::{Waypoint, WaypointKind};
+use crate::core::world_map::{
+    MapCamera, MapInput, MapLayer, MapPoi, PoiFilter, Viewport, builtin_map_pois, merge_pois,
+};
 use crate::features::map_tile_loader::MapTileLoader;
+use crate::features::ui_theme as ui;
 
 pub const MOD_ID: &str = "wynntils_horizon";
 /// The key that opens the map.
@@ -28,39 +32,101 @@ const PAD_STEP: f64 = 24.0;
 const LEFT_BUTTON: i32 = 0;
 const RIGHT_BUTTON: i32 = 1;
 
-/// Height of the bars at the top and bottom of the screen.
-const BAR_HEIGHT: f32 = 14.0;
 /// How close the mouse must be to an icon to hover it, in pixels.
 const ICON_REACH: f64 = 8.0;
 /// Height of a line of text, in pixels.
 const LABEL_HEIGHT: f32 = 9.0;
-/// Room kept around a label; half of the least gap between two.
+/// Half of the least gap between two labels.
 const LABEL_PADDING: f32 = 1.0;
 /// Side of the grid's tiles at its finest level, in blocks.
 const TILE_SIZE: u32 = 256;
 const TILE_LEVELS: u8 = 6;
 
-const CANVAS: u32 = 0xF010_141C;
-const BAR: u32 = 0xD000_0000;
-const GRID: u32 = 0x30FF_FFFF;
-const GRID_TEXT: u32 = 0x90FF_FFFF;
-const TEXT: u32 = 0xFFFF_FFFF;
-const PLAYER: u32 = 0xFF55_FF55;
-const OUTLINE: u32 = 0xFF00_0000;
-const TERRITORY_FILL_ALPHA: u32 = 0x4000_0000;
 const OPAQUE: u32 = 0xFF00_0000;
-
+/// Where there is no map tile.
+const CANVAS: u32 = 0xFF17_120D;
+const GRID: u32 = 0x24FF_E9BF;
+const GRID_TEXT: u32 = 0xB0F4_E8CF;
+const PLAYER: u32 = 0xFF55_FF55;
+/// What a search found, and the crosshair.
 const HIGHLIGHT: u32 = 0xFFFF_D700;
-const DIMMED: u32 = 0xFF80_8080;
+
+/// The alpha of a territory's fill: 30%, or 35% under the mouse.
+const FILL_ALPHA: u32 = 0x4D00_0000;
+const HOVERED_FILL_ALPHA: u32 = 0x5900_0000;
+const EDGE_ALPHA: u32 = 0xD000_0000;
+const DIMMED_EDGE_ALPHA: u32 = 0x5000_0000;
+const UNCLAIMED_RGB: u32 = 0x0096_8E82;
 
 const LEGEND: &str = "[Drag] Pan  [Scroll] Zoom  [Right-Click] Waypoint  [/] Search  [C] Center  \
                       [T] Territories  [P] POIs  [Esc] Close";
 
-/// The top of the row holding the search box and the buttons.
-const TOOLBAR_TOP: f32 = BAR_HEIGHT + 2.0;
+/// Room around the frame, and the thickness of the frame.
+const MARGIN: f32 = 4.0;
+const FRAME: f32 = 2.0;
+/// Height of the bars above and below the map. They are alike, so that the middle of the map is
+/// that of the window, where the camera and a gamepad's crosshair point.
+const BAR_HEIGHT: f32 = 20.0;
 const TOOL_HEIGHT: f32 = 14.0;
-const SEARCH_RECT: [f32; 4] = [4.0, TOOLBAR_TOP, 180.0, TOOL_HEIGHT];
+const TOOL_GAP: f32 = 2.0;
+/// Between two groups of tools.
+const GROUP_GAP: f32 = 6.0;
 const BUTTON_WIDTH: f32 = 16.0;
+/// The least width of the header with room for whole words on its toggles.
+const WIDE_HEADER: f32 = 420.0;
+
+/// Where the parts of the screen are, as `[x, y, width, height]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layout {
+    frame: [f32; 4],
+    header: [f32; 4],
+    /// The only part of the screen that shows the map.
+    map: [f32; 4],
+    footer: [f32; 4],
+    search: [f32; 4],
+    wide: bool,
+}
+
+impl Layout {
+    fn new([width, height]: [f32; 2]) -> Self {
+        let frame = ui::inset([0.0, 0.0, width, height], MARGIN);
+        let [x, y, w, h] = ui::inset(frame, FRAME);
+        let wide = w >= WIDE_HEADER;
+        let search_width = if wide { 120.0 } else { 90.0 };
+        Self {
+            frame,
+            header: [x, y, w, BAR_HEIGHT],
+            map: [x, y + BAR_HEIGHT, w, (h - BAR_HEIGHT * 2.0).max(0.0)],
+            footer: [x, y + h - BAR_HEIGHT, w, BAR_HEIGHT],
+            search: [x + 3.0, y + 2.0, search_width, TOOL_HEIGHT],
+            wide,
+        }
+    }
+
+    /// In a row right of the search box, in the order of [`Button::ALL`].
+    fn button(&self, button: Button) -> [f32; 4] {
+        let [x, y, w, h] = self.search;
+        let mut left = x + w + GROUP_GAP;
+        for other in Button::ALL {
+            if other == button {
+                break;
+            }
+            left += other.width(self.wide) + TOOL_GAP;
+            if other == Button::Center {
+                left += GROUP_GAP - TOOL_GAP;
+            }
+        }
+        [left, y, button.width(self.wide), h]
+    }
+
+    /// What the buttons leave of the header.
+    fn coordinates(&self) -> [f32; 4] {
+        let [x, y, w, h] = self.button(Button::Pois);
+        let left = x + w + GROUP_GAP;
+        let right = self.header[0] + self.header[2] - 4.0;
+        [left, y, (right - left).max(0.0), h]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Button {
@@ -80,21 +146,97 @@ impl Button {
         Self::Pois,
     ];
 
-    fn label(self) -> &'static str {
+    fn label(self, wide: bool) -> &'static str {
         match self {
             Self::ZoomIn => "+",
             Self::ZoomOut => "-",
             Self::Center => "C",
+            Self::Territories if wide => "Territories",
             Self::Territories => "T",
+            Self::Pois if wide => "POIs",
             Self::Pois => "P",
         }
     }
 
-    /// In a row right of the search box, in the order of [`Self::ALL`].
-    fn rect(self) -> [f32; 4] {
-        let left = SEARCH_RECT[0] + SEARCH_RECT[2] + 4.0;
-        let x = left + f32::from(self as u8) * (BUTTON_WIDTH + 2.0);
-        [x, TOOLBAR_TOP, BUTTON_WIDTH, TOOL_HEIGHT]
+    fn width(self, wide: bool) -> f32 {
+        match self {
+            Self::Territories if wide => 76.0,
+            Self::Pois if wide => 40.0,
+            Self::Territories | Self::Pois => 20.0,
+            _ => BUTTON_WIDTH,
+        }
+    }
+
+    /// The layer it shows and hides, for a toggle.
+    fn layer(self) -> Option<MapLayer> {
+        match self {
+            Self::Territories => Some(MapLayer::Territories),
+            Self::Pois => Some(MapLayer::Cities),
+            _ => None,
+        }
+    }
+}
+
+/// How minor a layer's places are, from 0. Where there is no room for all, the major ones are
+/// named, and drawn on top.
+fn tier(layer: MapLayer) -> usize {
+    match layer {
+        MapLayer::CustomWaypoints | MapLayer::Territories => 0,
+        MapLayer::Cities => 1,
+        MapLayer::Dungeons | MapLayer::Raids => 2,
+        MapLayer::Places | MapLayer::BossAltars => 3,
+        MapLayer::Lootruns
+        | MapLayer::FastTravel
+        | MapLayer::WorldEvents
+        | MapLayer::GrindSpots
+        | MapLayer::Shrines
+        | MapLayer::TimeTrials => 4,
+        MapLayer::Caves => 5,
+        MapLayer::Banks | MapLayer::Professions | MapLayer::Merchants | MapLayer::Services => 6,
+    }
+}
+
+/// The least zoom, in pixels per block, that shows the places of each [`tier`].
+const TIER_ZOOM: [f64; 7] = [0.0, 0.0, 0.0, 0.1, 0.3, 0.7, 1.4];
+
+fn is_shown_at(layer: MapLayer, zoom: f64) -> bool {
+    zoom >= TIER_ZOOM[tier(layer)]
+}
+
+/// A waypoint or a fixed place, as drawn.
+#[derive(Clone, Copy, Debug)]
+struct Marker<'a> {
+    name: &'a str,
+    x: i32,
+    z: i32,
+    color: u32,
+    layer: MapLayer,
+    level: Option<u32>,
+}
+
+impl<'a> From<&'a Waypoint> for Marker<'a> {
+    fn from(waypoint: &'a Waypoint) -> Self {
+        Self {
+            name: &waypoint.name,
+            x: waypoint.x,
+            z: waypoint.z,
+            color: waypoint.color,
+            layer: MapLayer::CustomWaypoints,
+            level: None,
+        }
+    }
+}
+
+impl<'a> From<&'a MapPoi> for Marker<'a> {
+    fn from(poi: &'a MapPoi) -> Self {
+        Self {
+            name: &poi.name,
+            x: poi.x,
+            z: poi.z,
+            color: poi.layer.color(),
+            layer: poi.layer,
+            level: poi.level,
+        }
     }
 }
 
@@ -173,8 +315,8 @@ pub enum MapAction {
 pub struct WorldMapScreen {
     camera: MapCamera,
     filter: PoiFilter,
-    /// The built-in places, cached so that frames do not rebuild them.
-    pois: Vec<Waypoint>,
+    /// The built-in places and those of [`set_cdn_pois`](WorldMapScreen::set_cdn_pois).
+    pois: Vec<MapPoi>,
     /// Where the mouse dragging the map was last seen.
     drag_from: Option<[f32; 2]>,
     search: SearchBox,
@@ -196,7 +338,7 @@ impl Default for WorldMapScreen {
                 height: 360.0,
             }),
             filter: PoiFilter::all(),
-            pois: builtin_pois(),
+            pois: builtin_map_pois(),
             drag_from: None,
             search: SearchBox::default(),
             player: Cell::new(None),
@@ -219,7 +361,17 @@ impl WorldMapScreen {
         }
     }
 
-    /// The shown layers; "POIs" are [`MapLayer::Cities`].
+    /// Replaces the places shown besides the built-in ones, such as with `WynntilsApi::pois`.
+    ///
+    /// This looks for duplicates: call it when the places have changed, not every frame.
+    #[allow(dead_code)] // For `lib.rs`, once it shares its `WynntilsApi`.
+    pub fn set_cdn_pois(&mut self, pois: Vec<MapPoi>) {
+        self.pois = builtin_map_pois();
+        merge_pois(&mut self.pois, pois);
+    }
+
+    /// The shown layers. [`MapLayer::Cities`], the "POIs" toggle, also hides every other fixed
+    /// place.
     #[allow(dead_code)] // Only tests call it so far.
     pub fn filter_mut(&mut self) -> &mut PoiFilter {
         &mut self.filter
@@ -235,9 +387,13 @@ impl WorldMapScreen {
     pub fn tile_view(&self, viewport: [f32; 2]) -> (Camera, ScreenRect) {
         let camera = self.camera_for(viewport);
         let Viewport { width, height } = camera.viewport();
+        // In the middle of the window, as the camera's center is.
+        let [x, y, width, height] = Layout::new([width as f32, height as f32])
+            .map
+            .map(f64::from);
         (
             Camera::new(camera.center_x(), camera.center_z(), camera.zoom()),
-            ScreenRect::new(0.0, 0.0, width, height),
+            ScreenRect::new(x, y, width, height),
         )
     }
 
@@ -278,111 +434,208 @@ impl WorldMapScreen {
         if self.search.is_focused() || needle.is_some() {
             self.take_snapshot(waypoints, territories);
         }
-        draw.fill([0.0, 0.0, size[0], size[1]], CANVAS);
-        let (tile_camera, area) = self.tile_view(size);
-        tiles.draw_tiles(draw, &tile_camera, area);
-        draw_grid(draw, &camera, size);
+        let layout = Layout::new(size);
+        // Opaque, or the game's own HUD would show through.
+        draw.fill([0.0, 0.0, size[0], size[1]], ui::BG_DARK | OPAQUE);
+        ui::draw_ornate_panel(draw, layout.frame);
+        draw.fill(layout.map, CANVAS);
+        let view = MapView {
+            camera: &camera,
+            clip: layout.map,
+            mouse: contains(layout.map, mouse).then_some(mouse),
+            needle,
+        };
+        // Without a clip the map would cover the bars, so it is left out.
+        if draw.push_clip(layout.map).is_ok() {
+            let (tile_camera, area) = self.tile_view(size);
+            tiles.draw_tiles(draw, &tile_camera, area);
+            draw_grid(draw, &view);
+            self.draw_places(draw, &view, player, waypoints, territories);
+            let _ = draw.pop_clip();
+        }
+        self.draw_chrome(draw, &layout, &view, mouse);
+    }
+
+    /// Everything on the map but its tiles and grid.
+    fn draw_places(
+        &self,
+        draw: &mut dyn DrawContext,
+        view: &MapView<'_>,
+        player: Option<([f64; 3], Option<f32>)>,
+        waypoints: &[Waypoint],
+        territories: &TerritoryIndex,
+    ) {
+        let camera = view.camera;
+        let mut markers: Vec<(Marker<'_>, [f32; 2])> = self
+            .shown_markers(waypoints, camera.zoom())
+            .filter_map(|marker| {
+                let (x, z) = (f64::from(marker.x) + 0.5, f64::from(marker.z) + 0.5);
+                let (x, y) = camera.world_to_screen(x, z);
+                let at = [x as f32, y as f32];
+                contains(view.clip, at).then_some((marker, at))
+            })
+            .collect();
+        // The major ones last, on top. Being stable, this keeps the order within a tier.
+        markers.sort_by_key(|(marker, _)| std::cmp::Reverse(tier(marker.layer)));
+        let mut hovered: Option<(f64, usize)> = None;
+        if let Some([mx, my]) = view.mouse {
+            for (index, (_, [x, y])) in markers.iter().enumerate() {
+                let distance = f64::from(x - mx).hypot(f64::from(y - my));
+                if distance <= hovered.map_or(ICON_REACH, |(closest, _)| closest) {
+                    hovered = Some((distance, index));
+                }
+            }
+        }
+        let hovered = hovered.map(|(_, index)| index);
 
         let shows_territories = self.filter.is_shown(MapLayer::Territories);
-        // The labels that waypoints' names must not cover.
-        let mut placed: Vec<[f32; 4]> = Vec::new();
-        let mut matched: Vec<&Territory> = Vec::new();
-        // The index lists the smallest first, which goes on top.
-        for territory in territories.territories().iter().rev() {
-            if needle.is_some_and(|needle| territory_quality(territory, needle).is_some()) {
-                matched.push(territory);
-            } else if shows_territories {
-                let style = if needle.is_some() {
-                    TerritoryStyle::Dimmed
-                } else {
-                    TerritoryStyle::Normal
-                };
-                draw_territory(draw, &camera, size, territory, style, &mut placed);
+        let is_match = |territory: &Territory| {
+            view.needle
+                .is_some_and(|needle| territory_quality(territory, needle).is_some())
+        };
+        let pointed = view.mouse.filter(|_| hovered.is_none()).and_then(|[x, y]| {
+            let (x, z) = camera.screen_to_world(f64::from(x), f64::from(y));
+            territories
+                .find_at(x.floor() as i32, z.floor() as i32)
+                .filter(|territory| shows_territories || is_match(territory))
+        });
+        let mut areas: Vec<(&Territory, TerritoryStyle, [f32; 4])> = Vec::new();
+        for territory in territories.territories() {
+            let style = if is_match(territory) {
+                TerritoryStyle::Matched
+            } else if !shows_territories {
+                continue;
+            } else if view.needle.is_some() {
+                TerritoryStyle::Dimmed
+            } else if pointed.is_some_and(|pointed| std::ptr::eq(pointed, territory)) {
+                TerritoryStyle::Hovered
+            } else {
+                TerritoryStyle::Normal
+            };
+            let rect = territory_rect(camera, territory);
+            if overlaps(rect, view.clip) {
+                areas.push((territory, style, rect));
             }
         }
-        // Over the others, and the smallest named first.
-        for territory in matched.iter() {
-            let style = TerritoryStyle::Matched;
-            draw_territory(draw, &camera, size, territory, style, &mut placed);
+        areas.sort_by_key(|&(_, style, _)| style);
+        // The index lists the smallest first, which goes on top; matches go over the others.
+        for &(territory, style, rect) in areas.iter().rev() {
+            draw_territory(draw, view.clip, territory, style, rect);
         }
 
-        let on_controls = over_controls(mouse, size);
-        let mouse_at = mouse;
-        let mouse = [f64::from(mouse[0]), f64::from(mouse[1])];
-        let mut hovered: Option<(f64, &Waypoint)> = None;
-        let mut labels: Vec<(&Waypoint, [f32; 2])> = Vec::new();
-        for waypoint in self.shown_waypoints(waypoints) {
-            let (x, y) =
-                camera.world_to_screen(f64::from(waypoint.x) + 0.5, f64::from(waypoint.z) + 0.5);
-            let distance = (x - mouse[0]).hypot(y - mouse[1]);
-            // At the same distance, the one drawn last is on top.
-            if !on_controls && distance <= hovered.map_or(ICON_REACH, |(closest, _)| closest) {
-                hovered = Some((distance, waypoint));
+        for (marker, [x, y]) in &markers {
+            let mut square = |radius: f32, color: u32| {
+                let side = radius * 2.0;
+                fill_in(draw, view.clip, [x - radius, y - radius, side, side], color);
+            };
+            if view.needle.is_some() {
+                square(5.0, HIGHLIGHT);
             }
-            let (x, y) = (x as f32, y as f32);
-            if x < 0.0 || y < 0.0 || x > size[0] || y > size[1] {
-                continue;
-            }
-            if needle.is_some() {
-                draw.fill([x - 5.0, y - 5.0, 10.0, 10.0], HIGHLIGHT);
-            }
-            draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], OUTLINE);
-            draw.fill([x - 2.0, y - 2.0, 4.0, 4.0], waypoint.color);
-            labels.push((waypoint, [x + 5.0, y - 4.0]));
+            square(3.0, OPAQUE);
+            square(2.0, marker.color | OPAQUE);
         }
-        let hovered = hovered.map(|(_, waypoint)| waypoint);
-        draw_labels(draw, labels, hovered, needle.is_some(), placed);
+        let mut placed = draw_labels(draw, view, &markers, hovered);
+        for &(territory, style, rect) in &areas {
+            name_territory(draw, view.clip, territory, style, rect, &mut placed);
+        }
 
         if let Some(([x, _, z], yaw)) = player {
             let (x, y) = camera.world_to_screen(x, z);
-            draw_player(draw, [x as f32, y as f32], yaw);
+            draw_player(draw, view.clip, [x as f32, y as f32], yaw);
         }
         if self.crosshair {
-            let [x, y] = size.map(|length| (length / 2.0).floor());
-            draw.fill([x - 5.0, y, 11.0, 1.0], HIGHLIGHT);
-            draw.fill([x, y - 5.0, 1.0, 11.0], HIGHLIGHT);
+            let Viewport { width, height } = camera.viewport();
+            let [x, y] = [width, height].map(|length| (length as f32 / 2.0).floor());
+            fill_in(draw, view.clip, [x - 5.0, y, 11.0, 1.0], HIGHLIGHT);
+            fill_in(draw, view.clip, [x, y - 5.0, 1.0, 11.0], HIGHLIGHT);
         }
 
-        let (x, z) = camera.screen_to_world(mouse[0], mouse[1]);
-        let (x, z) = (x.floor() as i32, z.floor() as i32);
-        let mut info = format!("X: {x}  Z: {z}");
         let mut panel: Vec<String> = Vec::new();
-        if let Some(waypoint) = hovered {
-            info += &format!("  |  {} ({}, {})", waypoint.name, waypoint.x, waypoint.z);
-            panel.push(waypoint.name.clone());
-            panel.push(format!("X: {}, Z: {}", waypoint.x, waypoint.z));
+        if let Some((marker, _)) = hovered.and_then(|index| markers.get(index)) {
+            panel.push(marker.name.to_owned());
+            if marker.layer != MapLayer::CustomWaypoints {
+                panel.push(match marker.level {
+                    Some(level) => format!("{} - Lv. {level}", marker.layer.label()),
+                    None => marker.layer.label().to_owned(),
+                });
+            }
+            panel.push(format!("X: {}, Z: {}", marker.x, marker.z));
             if let Some(([px, _, pz], _)) = player {
-                let distance = waypoint.horizontal_distance_to(px, pz);
+                let distance = (f64::from(marker.x) - px).hypot(f64::from(marker.z) - pz);
                 panel.push(format!("Distance: {}", Waypoint::format_distance(distance)));
             }
-        } else if let Some(territory) = territories.find_at(x, z).filter(|territory| {
-            shows_territories
-                || needle.is_some_and(|needle| territory_quality(territory, needle).is_some())
-        }) {
-            info += &format!("  |  {}", territory.name);
+        } else if let Some(territory) = pointed {
             panel.push(territory.name.clone());
-            if territory.guild_name.is_empty() {
-                panel.push("Unclaimed".to_owned());
+            panel.push(if territory.guild_name.is_empty() {
+                "Unclaimed".to_owned()
             } else {
-                let guild = format!("{} [{}]", territory.guild_name, territory.guild_prefix);
-                info += &format!(" - {guild}");
-                panel.push(guild);
-            }
+                format!("{} [{}]", territory.guild_name, territory.guild_prefix)
+            });
         }
-        draw_bar(draw, 0.0, size[0], &info);
-        draw_bar(draw, size[1] - BAR_HEIGHT, size[0], LEGEND);
-        self.draw_toolbar(draw);
-        if !on_controls {
-            draw_panel(draw, size, mouse_at, &panel);
+        if let Some(mouse) = view.mouse {
+            draw_panel(draw, view.clip, mouse, &panel);
         }
     }
 
-    fn draw_toolbar(&self, draw: &mut dyn DrawContext) {
-        let [x, y, width, height] = SEARCH_RECT;
+    /// The bars around the map. Being opaque and drawn last, they cover whatever strays there.
+    fn draw_chrome(
+        &self,
+        draw: &mut dyn DrawContext,
+        layout: &Layout,
+        view: &MapView<'_>,
+        mouse: [f32; 2],
+    ) {
+        draw.fill(layout.header, ui::BG_HEADER | OPAQUE);
+        ui::draw_header_bar(draw, layout.header, "");
+        self.draw_search(draw, layout.search);
+        for button in Button::ALL {
+            let rect = layout.button(button);
+            let label = button.label(layout.wide);
+            let hovered = contains(rect, mouse);
+            if let Some(layer) = button.layer() {
+                let active = self.filter.is_shown(layer);
+                ui::draw_toggle_pill(draw, rect, label, active, hovered);
+            } else {
+                let enabled = button != Button::Center || self.player.get().is_some();
+                ui::draw_button(draw, rect, label, hovered, enabled);
+            }
+        }
+        if let Some([mx, my]) = view.mouse {
+            let (x, z) = view.camera.screen_to_world(f64::from(mx), f64::from(my));
+            let text = format!("X: {}  Z: {}", x.floor() as i32, z.floor() as i32);
+            let [x, y, w, h] = layout.coordinates();
+            let width = draw.text_width(&text);
+            let scale = (w / width).min(1.0);
+            let at = [
+                x + w - width * scale,
+                y + (h - ui::TEXT_HEIGHT * scale) / 2.0,
+            ];
+            draw.text_scaled(&text, at, ui::TEXT_PRIMARY, true, scale);
+        }
+
+        let [x, y, w, h] = layout.footer;
+        draw.fill(layout.footer, ui::BG_HEADER | OPAQUE);
+        draw.fill([x, y, w, 1.0], ui::BORDER_DARK);
+        draw.fill([x, y + 1.0, w, 1.0], ui::BORDER_GOLD);
+        let width = draw.text_width(LEGEND);
+        let scale = ((w - 8.0) / width).clamp(0.0, 1.0);
+        let at = [
+            x + (w - width * scale) / 2.0,
+            y + 2.0 + (h - 2.0 - ui::TEXT_HEIGHT * scale) / 2.0,
+        ];
+        draw.text_scaled(LEGEND, at, ui::TEXT_MUTED, true, scale);
+    }
+
+    fn draw_search(&self, draw: &mut dyn DrawContext, rect: [f32; 4]) {
+        let [x, y, width, height] = rect;
         let focused = self.search.is_focused();
-        let border = if focused { HIGHLIGHT } else { DIMMED };
-        draw.fill([x - 1.0, y - 1.0, width + 2.0, height + 2.0], border);
-        draw.fill(SEARCH_RECT, OUTLINE);
+        let border = if focused {
+            ui::BORDER_GOLD
+        } else {
+            ui::BORDER_BRONZE
+        };
+        draw.fill(rect, ui::BG_TROUGH | OPAQUE);
+        ui::draw_outline(draw, rect, border);
         let text = self.search.text();
         // The end of a long text is what shows, where it is typed.
         let mut shown = text;
@@ -391,34 +644,25 @@ impl WorldMapScreen {
             chars.next();
             shown = chars.as_str();
         }
+        let at = [x + 4.0, y + 3.0];
         if text.is_empty() && !focused {
-            draw.text("Search name or x, z", [x + 3.0, y + 3.0], DIMMED, false);
+            let hint = "Search name or x, z";
+            let scale = ((width - 8.0) / draw.text_width(hint)).min(1.0);
+            let at = [at[0], y + (height - ui::TEXT_HEIGHT * scale) / 2.0];
+            draw.text_scaled(hint, at, ui::TEXT_MUTED, false, scale);
         } else {
-            draw.text(shown, [x + 3.0, y + 3.0], TEXT, false);
+            draw.text(shown, at, ui::TEXT_PRIMARY, false);
         }
         if focused {
             let before: String = text.chars().take(self.search.cursor()).collect();
             let hidden = draw.text_width(text) - draw.text_width(shown);
             let caret = (draw.text_width(&before) - hidden).max(0.0);
-            draw.fill([x + 3.0 + caret, y + 2.0, 1.0, height - 4.0], TEXT);
-        }
-
-        for button in Button::ALL {
-            let [x, y, width, height] = button.rect();
-            let on = match button {
-                Button::Territories => self.filter.is_shown(MapLayer::Territories),
-                Button::Pois => self.filter.is_shown(MapLayer::Cities),
-                _ => true,
-            };
-            draw.fill([x, y, width, height], BAR);
-            let label = button.label();
-            let at = [x + (width - draw.text_width(label)) / 2.0, y + 3.0];
-            draw.text(label, at, if on { TEXT } else { DIMMED }, true);
+            draw.fill([at[0] + caret, y + 2.0, 1.0, height - 4.0], ui::TEXT_GOLD);
         }
     }
 
     /// Jumps to what the search box asks for: the coordinates typed, or else the best match among
-    /// the built-in places, `waypoints` and `territories`. `false` if there is nothing to jump to.
+    /// the fixed places, `waypoints` and `territories`. `false` if there is nothing to jump to.
     pub fn search_jump(&mut self, waypoints: &[Waypoint], territories: &TerritoryIndex) -> bool {
         let target = match Search::parse(self.search.text()) {
             Search::Off => None,
@@ -434,22 +678,20 @@ impl WorldMapScreen {
     }
 
     /// The place of the best match. Among equally good ones, the player's waypoints come before
-    /// the built-in places, then territories; then the shortest name.
+    /// the fixed places, major ones first, then territories; then the shortest name.
     fn best_match(
         &self,
         needle: &str,
         waypoints: &[Waypoint],
         territories: &TerritoryIndex,
     ) -> Option<(f64, f64)> {
-        let places = self
-            .pois
-            .iter()
-            .chain(waypoints.iter().filter(|wp| is_own(wp)))
-            .filter_map(|wp| {
-                let quality = match_quality(&wp.name, needle)?;
-                let order = u8::from(wp.kind == WaypointKind::Poi);
-                let rank = (quality, order, wp.name.len(), wp.name.as_str());
-                Some((rank, (f64::from(wp.x), f64::from(wp.z))))
+        let own = waypoints.iter().filter(|wp| is_own(wp)).map(Marker::from);
+        let places = own
+            .chain(self.pois.iter().map(Marker::from))
+            .filter_map(|marker| {
+                let quality = match_quality(marker.name, needle)?;
+                let rank = (quality, tier(marker.layer), marker.name.len(), marker.name);
+                Some((rank, (f64::from(marker.x), f64::from(marker.z))))
             });
         let middle = |a: i32, b: i32| (f64::from(a) + f64::from(b)) / 2.0;
         let areas = territories.territories().iter().filter_map(|territory| {
@@ -459,7 +701,7 @@ impl WorldMapScreen {
                 middle(territory.start_x, territory.end_x),
                 middle(territory.start_z, territory.end_z),
             );
-            Some(((quality, 2, name.len(), name), at))
+            Some(((quality, TIER_ZOOM.len(), name.len(), name), at))
         });
         places
             .chain(areas)
@@ -505,7 +747,7 @@ impl WorldMapScreen {
     }
 
     /// The left button starts a pan; the right button asks for a waypoint at the place clicked.
-    /// Clicks on the bars do neither; those on the search box and the buttons work them.
+    /// Clicks around the map do neither; those on the search box and the buttons work them.
     pub fn mouse_pressed(
         &mut self,
         mouse: [f32; 2],
@@ -516,17 +758,19 @@ impl WorldMapScreen {
             return (Flow::Continue, None);
         }
         self.set_viewport(viewport);
-        if button == LEFT_BUTTON && contains(SEARCH_RECT, mouse) {
+        let layout = Layout::new(viewport);
+        if button == LEFT_BUTTON && contains(layout.search, mouse) {
             self.search.focus();
             return (Flow::Cancel, None);
         }
-        if let Some(tool) = Button::ALL.into_iter().find(|b| contains(b.rect(), mouse)) {
+        let mut tools = Button::ALL.into_iter();
+        if let Some(tool) = tools.find(|&tool| contains(layout.button(tool), mouse)) {
             if button == LEFT_BUTTON {
                 self.press(tool);
             }
             return (Flow::Cancel, None);
         }
-        if over_controls(mouse, viewport) {
+        if !contains(layout.map, mouse) {
             return (Flow::Cancel, None);
         }
         // A click on the map leaves the search box, keeping its text.
@@ -708,11 +952,10 @@ impl WorldMapScreen {
                     self.camera.jump_to(x, z);
                 }
             }
-            Button::Territories => {
-                self.filter.toggle(MapLayer::Territories);
-            }
-            Button::Pois => {
-                self.filter.toggle(MapLayer::Cities);
+            Button::Territories | Button::Pois => {
+                if let Some(layer) = button.layer() {
+                    self.filter.toggle(layer);
+                }
             }
         }
     }
@@ -750,23 +993,37 @@ impl WorldMapScreen {
         camera
     }
 
-    /// The built-in places and then `waypoints`, as far as their layers are shown. During a
-    /// search by name it is its matches instead, whatever the layers.
-    fn shown_waypoints<'a>(
+    /// The fixed places and then `waypoints`, as far as their layers are shown and, for the
+    /// former, `zoom` leaves room for them. During a search by name it is its matches instead,
+    /// whatever the layers and the zoom.
+    fn shown_markers<'a>(
         &'a self,
         waypoints: &'a [Waypoint],
-    ) -> impl Iterator<Item = &'a Waypoint> {
+        zoom: f64,
+    ) -> impl Iterator<Item = Marker<'a>> {
         let needle = match Search::parse(self.search.text()) {
             Search::Name(needle) => Some(needle),
             _ => None,
         };
-        let pois = needle.is_some() || self.filter.is_shown(MapLayer::Cities);
-        let custom = needle.is_some() || self.filter.is_shown(MapLayer::CustomWaypoints);
+        let filter = self.filter;
+        let pois = filter.is_shown(MapLayer::Cities);
+        let custom = needle.is_some() || filter.is_shown(MapLayer::CustomWaypoints);
         self.pois
             .iter()
-            .filter(move |_| pois)
-            .chain(waypoints.iter().filter(move |wp| custom && is_own(wp)))
-            .filter(move |wp| needle.is_none_or(|needle| match_quality(&wp.name, needle).is_some()))
+            .filter(move |poi| {
+                needle.is_some()
+                    || (pois && filter.is_shown(poi.layer) && is_shown_at(poi.layer, zoom))
+            })
+            .map(Marker::from)
+            .chain(
+                waypoints
+                    .iter()
+                    .filter(move |wp| custom && is_own(wp))
+                    .map(Marker::from),
+            )
+            .filter(move |marker| {
+                needle.is_none_or(|needle| match_quality(marker.name, needle).is_some())
+            })
     }
 }
 
@@ -775,60 +1032,61 @@ fn is_own(waypoint: &Waypoint) -> bool {
     waypoint.enabled && waypoint.kind != WaypointKind::Poi
 }
 
-/// Writes the markers' names, leaving out those that would cover one already written or `placed`.
-/// The hovered marker goes first, then the player's waypoints, then the built-in places. `matched`
-/// says they are all search results, to be highlighted.
-fn draw_labels(
-    draw: &mut dyn DrawContext,
-    mut labels: Vec<(&Waypoint, [f32; 2])>,
-    hovered: Option<&Waypoint>,
-    matched: bool,
-    mut placed: Vec<[f32; 4]>,
-) {
-    labels.sort_by_key(|&(waypoint, _)| {
-        if hovered.is_some_and(|hovered| std::ptr::eq(hovered, waypoint)) {
-            0
-        } else if waypoint.kind != WaypointKind::Poi {
-            1
-        } else {
-            2
-        }
-    });
-    for (waypoint, [x, y]) in labels {
-        let rect = label_rect(draw, &waypoint.name, [x, y]);
-        if placed.iter().any(|&other| overlaps(rect, other)) {
-            continue;
-        }
-        placed.push(rect);
-        let color = if matched { HIGHLIGHT } else { waypoint.color };
-        draw.text(&waypoint.name, [x, y], color, true);
-    }
+/// What drawing on the map needs to know.
+struct MapView<'a> {
+    camera: &'a MapCamera,
+    /// The part of the screen that shows the map.
+    clip: [f32; 4],
+    /// The mouse, while it is on the map.
+    mouse: Option<[f32; 2]>,
+    /// The name searched for.
+    needle: Option<&'a str>,
 }
 
-/// The room a label takes.
-fn label_rect(draw: &dyn DrawContext, text: &str, [x, y]: [f32; 2]) -> [f32; 4] {
-    [
-        x - LABEL_PADDING,
-        y - LABEL_PADDING,
-        draw.text_width(text) + 2.0 * LABEL_PADDING,
-        LABEL_HEIGHT + 2.0 * LABEL_PADDING,
-    ]
+/// Names the markers on pills, leaving out those that would cover one already there, and returns
+/// the room they take. The `hovered` marker goes first, then the player's waypoints, then the
+/// other places, major ones first.
+fn draw_labels(
+    draw: &mut dyn DrawContext,
+    view: &MapView<'_>,
+    markers: &[(Marker<'_>, [f32; 2])],
+    hovered: Option<usize>,
+) -> Vec<[f32; 4]> {
+    let mut order: Vec<usize> = (0..markers.len()).collect();
+    order.sort_by_key(|&index| (hovered != Some(index), tier(markers[index].0.layer)));
+    let mut placed: Vec<[f32; 4]> = Vec::new();
+    for index in order {
+        let (marker, [x, y]) = &markers[index];
+        let at = [x + 6.0, y - (ui::PILL_HEIGHT / 2.0).floor()];
+        let [width, height] = ui::pill_size(draw, marker.name);
+        let room = padded([at[0], at[1], width, height]);
+        if placed.iter().any(|&other| overlaps(room, other)) {
+            continue;
+        }
+        placed.push(room);
+        let gold =
+            view.needle.is_some() || hovered == Some(index) || marker.layer == MapLayer::Cities;
+        let color = if gold {
+            ui::TEXT_GOLD
+        } else {
+            ui::TEXT_PRIMARY
+        };
+        ui::draw_pill(draw, at, marker.name, color);
+    }
+    placed
+}
+
+/// `rect` with the room to keep around a label.
+fn padded(rect: [f32; 4]) -> [f32; 4] {
+    ui::inset(rect, -LABEL_PADDING)
 }
 
 fn contains([x, y, width, height]: [f32; 4], [mx, my]: [f32; 2]) -> bool {
     mx >= x && mx < x + width && my >= y && my < y + height
 }
 
-/// Whether a screen position is on a bar, the search box or a button rather than the map.
-fn over_controls(mouse: [f32; 2], viewport: [f32; 2]) -> bool {
-    mouse[1] < BAR_HEIGHT
-        || mouse[1] >= viewport[1] - BAR_HEIGHT
-        || contains(SEARCH_RECT, mouse)
-        || Button::ALL.iter().any(|b| contains(b.rect(), mouse))
-}
-
-/// The hover panel: a box of lines by the mouse, kept on the screen.
-fn draw_panel(draw: &mut dyn DrawContext, size: [f32; 2], mouse: [f32; 2], lines: &[String]) {
+/// The hover panel: a card of lines by the mouse, kept on the map.
+fn draw_panel(draw: &mut dyn DrawContext, clip: [f32; 4], mouse: [f32; 2], lines: &[String]) {
     if lines.is_empty() {
         return;
     }
@@ -836,22 +1094,27 @@ fn draw_panel(draw: &mut dyn DrawContext, size: [f32; 2], mouse: [f32; 2], lines
         .iter()
         .map(|line| draw.text_width(line))
         .fold(0.0, f32::max);
-    let width = text_width + 8.0;
-    let height = lines.len() as f32 * LABEL_HEIGHT + 6.0;
+    let width = text_width + 12.0;
+    let height = lines.len() as f32 * LABEL_HEIGHT + 9.0;
     // Right of and below the mouse, or else on its other side.
-    let place = |at: f32, length: f32, limit: f32| {
-        if at + 12.0 + length <= limit {
+    let place = |at: f32, length: f32, start: f32, end: f32| {
+        if at + 12.0 + length <= end {
             at + 12.0
         } else {
-            (at - 12.0 - length).max(0.0)
+            (at - 12.0 - length).max(start)
         }
     };
-    let x = place(mouse[0], width, size[0]);
-    let y = place(mouse[1], height, size[1]);
-    draw.fill([x, y, width, height], BAR);
+    let x = place(mouse[0], width, clip[0], clip[0] + clip[2]);
+    let y = place(mouse[1], height, clip[1], clip[1] + clip[3]);
+    ui::draw_ornate_panel(draw, [x, y, width, height]);
     for (i, line) in lines.iter().enumerate() {
-        let at = [x + 4.0, y + 4.0 + i as f32 * LABEL_HEIGHT];
-        draw.text(line, at, TEXT, true);
+        let at = [x + 6.0, y + 5.0 + i as f32 * LABEL_HEIGHT];
+        let color = if i == 0 {
+            ui::TEXT_GOLD
+        } else {
+            ui::TEXT_PRIMARY
+        };
+        draw.text(line, at, color, true);
     }
 }
 
@@ -860,151 +1123,220 @@ fn overlaps([ax, ay, aw, ah]: [f32; 4], [bx, by, bw, bh]: [f32; 4]) -> bool {
     ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
 }
 
-/// Lines along the edges of the map tiles of the level that suits the zoom.
-fn draw_grid(draw: &mut dyn DrawContext, camera: &MapCamera, size: [f32; 2]) {
+/// The part of `rect` that is in `clip`, if any.
+fn clipped([x, y, w, h]: [f32; 4], [cx, cy, cw, ch]: [f32; 4]) -> Option<[f32; 4]> {
+    let (left, top) = (x.max(cx), y.max(cy));
+    let (right, bottom) = ((x + w).min(cx + cw), (y + h).min(cy + ch));
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+}
+
+/// Fills the part of `rect` that is in `clip`.
+fn fill_in(draw: &mut dyn DrawContext, clip: [f32; 4], rect: [f32; 4], argb: u32) {
+    if let Some(rect) = clipped(rect, clip) {
+        draw.fill(rect, argb);
+    }
+}
+
+/// Lines along the edges of the map tiles of the level that suits the zoom, with their
+/// coordinates along the top and the left of the map.
+fn draw_grid(draw: &mut dyn DrawContext, view: &MapView<'_>) {
     let Some(grid) = TileGrid::new(TILE_SIZE, TILE_LEVELS, TileBounds::WORLD) else {
         return;
     };
+    let camera = view.camera;
+    let [x, y, w, h] = view.clip;
     let span = f64::from(grid.tile_span(grid.level_for_scale(camera.zoom())));
-    let (left, top) = camera.screen_to_world(0.0, 0.0);
-    let (right, bottom) = camera.screen_to_world(f64::from(size[0]), f64::from(size[1]));
+    let (left, top) = camera.screen_to_world(f64::from(x), f64::from(y));
+    let (right, bottom) = camera.screen_to_world(f64::from(x + w), f64::from(y + h));
     let lines = |from: f64, to: f64| {
         ((from / span).ceil() as i64..=(to / span).floor() as i64).map(move |n| n as f64 * span)
     };
-    for x in lines(left, right) {
-        let at = camera.world_to_screen(x, top).0 as f32;
-        draw.fill([at, 0.0, 1.0, size[1]], GRID);
-        draw.text(
-            &format!("{x}"),
-            [at + 2.0, BAR_HEIGHT + 2.0],
-            GRID_TEXT,
-            false,
-        );
+    for line in lines(left, right) {
+        let at = (camera.world_to_screen(line, top).0 as f32).round();
+        fill_in(draw, view.clip, [at, y, 1.0, h], GRID);
+        draw.text(&format!("{line}"), [at + 3.0, y + 3.0], GRID_TEXT, true);
     }
-    for z in lines(top, bottom) {
-        let at = camera.world_to_screen(left, z).1 as f32;
-        draw.fill([0.0, at, size[0], 1.0], GRID);
-        draw.text(&format!("{z}"), [2.0, at + 2.0], GRID_TEXT, false);
+    for line in lines(top, bottom) {
+        let at = (camera.world_to_screen(left, line).1 as f32).round();
+        fill_in(draw, view.clip, [x, at, w, 1.0], GRID);
+        // The row along the top is for the other lines.
+        if at >= y + LABEL_HEIGHT + 3.0 {
+            draw.text(&format!("{line}"), [x + 3.0, at + 3.0], GRID_TEXT, true);
+        }
     }
 }
 
-/// How a territory is drawn, which a search changes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// How a territory is drawn, in the order they are named and the reverse of that they are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum TerritoryStyle {
+    /// Found by the search.
+    Matched,
+    Hovered,
     Normal,
     /// Not found by the search: outlined only, and unnamed.
     Dimmed,
-    Matched,
 }
 
-fn draw_territory(
-    draw: &mut dyn DrawContext,
-    camera: &MapCamera,
-    size: [f32; 2],
-    territory: &Territory,
-    style: TerritoryStyle,
-    placed: &mut Vec<[f32; 4]>,
-) {
-    let corner = |x: i32, z: i32| camera.world_to_screen(f64::from(x), f64::from(z));
-    let (left, top) = corner(
+/// A guild's color (0xRRGGBB): always the same, bright enough for the map, and neither gaudy nor
+/// gray. Only the hue and slight variations tell guilds apart.
+fn guild_rgb(name: &str, prefix: &str) -> u32 {
+    let key = if name.is_empty() { prefix } else { name };
+    if key.is_empty() {
+        return UNCLAIMED_RGB;
+    }
+    // FNV-1a, whose low bits alone mix short names poorly.
+    let hash = key.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    let hash = (hash ^ (hash >> 15)).wrapping_mul(0x85eb_ca6b);
+    let hash = hash ^ (hash >> 13);
+    let hue = (hash % 360) as f32;
+    let saturation = 0.55 + ((hash >> 12) % 3) as f32 * 0.1;
+    let lightness = 0.55 + ((hash >> 20) % 3) as f32 * 0.05;
+    let reach = saturation * lightness.min(1.0 - lightness);
+    let channel = |offset: f32| {
+        let k = (offset + hue / 30.0) % 12.0;
+        let level = lightness - reach * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+        (level * 255.0).round() as u32
+    };
+    (channel(0.0) << 16) | (channel(8.0) << 8) | channel(4.0)
+}
+
+/// Where a territory is on the screen, in whole pixels so that its border is crisp.
+fn territory_rect(camera: &MapCamera, territory: &Territory) -> [f32; 4] {
+    let corner = |x: i32, z: i32| {
+        let (x, y) = camera.world_to_screen(f64::from(x), f64::from(z));
+        [(x as f32).round(), (y as f32).round()]
+    };
+    let [left, top] = corner(
         territory.start_x.min(territory.end_x),
         territory.start_z.min(territory.end_z),
     );
     // The far corner's block is part of the territory.
-    let (right, bottom) = corner(
+    let [right, bottom] = corner(
         territory.start_x.max(territory.end_x).saturating_add(1),
         territory.start_z.max(territory.end_z).saturating_add(1),
     );
-    let [left, top, right, bottom] = [left as f32, top as f32, right as f32, bottom as f32];
-    let (width, height) = (right - left, bottom - top);
-    if right <= 0.0 || bottom <= 0.0 || left >= size[0] || top >= size[1] {
+    [left, top, right - left, bottom - top]
+}
+
+/// The fill and the border of a territory.
+fn draw_territory(
+    draw: &mut dyn DrawContext,
+    clip: [f32; 4],
+    territory: &Territory,
+    style: TerritoryStyle,
+    rect: [f32; 4],
+) {
+    let rgb = guild_rgb(&territory.guild_name, &territory.guild_prefix);
+    let (fill, thickness, edge) = match style {
+        TerritoryStyle::Matched => (Some(FILL_ALPHA), 2.0, HIGHLIGHT),
+        TerritoryStyle::Hovered => (Some(HOVERED_FILL_ALPHA), 1.0, rgb | OPAQUE),
+        TerritoryStyle::Normal => (Some(FILL_ALPHA), 1.0, rgb | EDGE_ALPHA),
+        TerritoryStyle::Dimmed => (None, 1.0, rgb | DIMMED_EDGE_ALPHA),
+    };
+    if let Some(alpha) = fill {
+        fill_in(draw, clip, rect, rgb | alpha);
+    }
+    let [x, y, w, h] = rect;
+    if w < thickness * 2.0 || h < thickness * 2.0 {
         return;
     }
-
-    let color = territory.color_rgb & 0x00FF_FFFF;
-    if style != TerritoryStyle::Dimmed {
-        fill_on_screen(
-            draw,
-            size,
-            [left, top, width, height],
-            color | TERRITORY_FILL_ALPHA,
-        );
-    }
-    let (thickness, edge_color) = if style == TerritoryStyle::Matched {
-        (2.0, HIGHLIGHT)
-    } else {
-        (1.0, color | OPAQUE)
-    };
-    for edge in [
-        [left, top, width, thickness],
-        [left, bottom - thickness, width, thickness],
-        [left, top, thickness, height],
-        [right - thickness, top, thickness, height],
+    // Being translucent, the sides leave the corners to the top and the bottom.
+    let sides = h - thickness * 2.0;
+    for part in [
+        [x, y, w, thickness],
+        [x, y + h - thickness, w, thickness],
+        [x, y + thickness, thickness, sides],
+        [x + w - thickness, y + thickness, thickness, sides],
     ] {
-        fill_on_screen(draw, size, edge, edge_color);
-    }
-    if style == TerritoryStyle::Dimmed {
-        return;
-    }
-
-    // Named in the middle of its visible part, if the name fits there.
-    let (left, top) = (left.max(0.0), top.max(0.0));
-    let (width, height) = (right.min(size[0]) - left, bottom.min(size[1]) - top);
-    let label = if territory.guild_prefix.is_empty() {
-        territory.name.clone()
-    } else {
-        format!("{} [{}]", territory.name, territory.guild_prefix)
-    };
-    let text_width = draw.text_width(&label);
-    let at = [
-        left + (width - text_width) / 2.0,
-        top + (height - 8.0) / 2.0,
-    ];
-    if style == TerritoryStyle::Matched {
-        // A search result is named even where its name does not fit.
-        let rect = label_rect(draw, &label, at);
-        if !placed.iter().any(|&other| overlaps(rect, other)) {
-            placed.push(rect);
-            draw.text(&label, at, HIGHLIGHT, true);
-        }
-    } else if width >= text_width + 4.0 && height >= 10.0 {
-        draw.text(&label, at, TEXT, true);
+        fill_in(draw, clip, part, edge);
     }
 }
 
-/// Fills the part of `rect` that is on a screen of `size`.
-fn fill_on_screen(draw: &mut dyn DrawContext, size: [f32; 2], rect: [f32; 4], argb: u32) {
-    let [x, y, width, height] = rect;
-    let (left, top) = (x.max(0.0), y.max(0.0));
-    let (right, bottom) = ((x + width).min(size[0]), (y + height).min(size[1]));
-    if right > left && bottom > top {
-        draw.fill([left, top, right - left, bottom - top], argb);
+/// Names a territory in its visible part, where that covers nothing in `placed`: in full if that
+/// fits, else by the guild's tag alone. One found or under the mouse is always named in full.
+fn name_territory(
+    draw: &mut dyn DrawContext,
+    clip: [f32; 4],
+    territory: &Territory,
+    style: TerritoryStyle,
+    rect: [f32; 4],
+    placed: &mut Vec<[f32; 4]>,
+) {
+    let Some([left, top, width, height]) = clipped(rect, clip) else {
+        return;
+    };
+    let always = matches!(style, TerritoryStyle::Matched | TerritoryStyle::Hovered);
+    // Checked first, as most territories are too small when zoomed out.
+    if style == TerritoryStyle::Dimmed || (!always && (width < 16.0 || height < 12.0)) {
+        return;
+    }
+    let prefix = territory.guild_prefix.as_str();
+    let mut label = if prefix.is_empty() {
+        territory.name.clone()
+    } else {
+        format!("{} [{prefix}]", territory.name)
+    };
+    let mut text_width = draw.text_width(&label);
+    if !always && text_width + 4.0 > width {
+        if prefix.is_empty() {
+            return;
+        }
+        prefix.clone_into(&mut label);
+        text_width = draw.text_width(&label);
+        if text_width + 4.0 > width {
+            return;
+        }
+    }
+    // Kept on the map, even if the territory is at its edge.
+    let last = (clip[0] + clip[2] - text_width - 2.0).max(clip[0]);
+    let x = (left + (width - text_width) / 2.0)
+        .floor()
+        .clamp(clip[0], last);
+    let middle = top + ((height - ui::TEXT_HEIGHT) / 2.0).floor();
+    let bottom = top + height - ui::TEXT_HEIGHT - 3.0;
+    let rows = [middle, top + 3.0, bottom];
+    // Those above and below only where they are apart from the middle.
+    let rows = if height >= 36.0 {
+        &rows[..]
+    } else {
+        &rows[..1]
+    };
+    for &y in rows {
+        let room = padded([x, y, text_width, ui::TEXT_HEIGHT]);
+        if placed.iter().any(|&other| overlaps(room, other)) {
+            continue;
+        }
+        placed.push(room);
+        let color = if style == TerritoryStyle::Matched {
+            HIGHLIGHT
+        } else {
+            ui::TEXT_PRIMARY
+        };
+        draw.text(&label, [x, y], color, true);
+        return;
     }
 }
 
 /// A square, with dots toward where the player looks.
-fn draw_player(draw: &mut dyn DrawContext, [x, y]: [f32; 2], yaw: Option<f32>) {
-    draw.fill([x - 4.0, y - 4.0, 8.0, 8.0], OUTLINE);
-    draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], PLAYER);
+fn draw_player(draw: &mut dyn DrawContext, clip: [f32; 4], [x, y]: [f32; 2], yaw: Option<f32>) {
+    fill_in(draw, clip, [x - 4.0, y - 4.0, 8.0, 8.0], OPAQUE);
+    fill_in(draw, clip, [x - 3.0, y - 3.0, 6.0, 6.0], PLAYER);
     if let Some(yaw) = yaw {
         // Minecraft's yaw 0 is south, down the map, and 90 is west.
         let (sin, cos) = yaw.to_radians().sin_cos();
         for distance in [6.0, 8.0, 10.0] {
             let dot = [x - sin * distance - 1.0, y + cos * distance - 1.0];
-            draw.fill([dot[0], dot[1], 2.0, 2.0], PLAYER);
+            fill_in(draw, clip, [dot[0], dot[1], 2.0, 2.0], PLAYER);
         }
     }
 }
 
-/// A bar across the screen with a line of text, shrunk if the window is too narrow for it.
-fn draw_bar(draw: &mut dyn DrawContext, y: f32, width: f32, text: &str) {
-    draw.fill([0.0, y, width, BAR_HEIGHT], BAR);
-    let scale = ((width - 8.0) / draw.text_width(text)).clamp(0.0, 1.0);
-    draw.text_scaled(text, [4.0, y + 3.0], TEXT, true, scale);
-}
-
 #[cfg(test)]
 mod tests {
+    use mod_api::GuiClipRefusal;
+
     use super::*;
 
     const VIEW: [f32; 2] = [800.0, 600.0];
@@ -1012,31 +1344,68 @@ mod tests {
     const PLAYER_POS: [f64; 3] = [-800.0, 70.0, -1600.0];
 
     /// Keeps what was drawn; every character is 6 pixels wide.
-    #[derive(Default)]
     struct Recorder {
+        size: [f32; 2],
         fills: Vec<([f32; 4], u32)>,
         texts: Vec<String>,
+        /// The part that shows of everything drawn, texts included, and whether a clip was open.
+        shown: Vec<([f32; 4], bool)>,
+        clips: Vec<[f32; 4]>,
+        refuses_clips: bool,
+    }
+
+    impl Default for Recorder {
+        fn default() -> Self {
+            Self {
+                size: VIEW,
+                fills: Vec::new(),
+                texts: Vec::new(),
+                shown: Vec::new(),
+                clips: Vec::new(),
+                refuses_clips: false,
+            }
+        }
     }
 
     impl DrawContext for Recorder {
         fn size(&self) -> [f32; 2] {
-            VIEW
+            self.size
         }
         fn fill(&mut self, rect: [f32; 4], argb: u32) {
             self.fills.push((rect, argb));
+            self.show(rect);
         }
-        fn text(&mut self, text: &str, _: [f32; 2], _: u32, _: bool) {
-            self.texts.push(text.to_owned());
+        fn text(&mut self, text: &str, at: [f32; 2], argb: u32, shadow: bool) {
+            self.text_scaled(text, at, argb, shadow, 1.0);
         }
-        fn text_scaled(&mut self, text: &str, _: [f32; 2], _: u32, _: bool, _: f32) {
+        fn text_scaled(&mut self, text: &str, at: [f32; 2], _: u32, _: bool, scale: f32) {
             self.texts.push(text.to_owned());
+            let width = self.text_width(text) * scale;
+            self.show([at[0], at[1], width, 8.0 * scale]);
         }
         fn text_width(&self, text: &str) -> f32 {
             text.chars().count() as f32 * 6.0
         }
+        fn push_clip(&mut self, rect: [f32; 4]) -> Result<(), GuiClipRefusal> {
+            if self.refuses_clips {
+                return Err(GuiClipRefusal::NoneOpen);
+            }
+            self.clips.push(rect);
+            Ok(())
+        }
+        fn pop_clip(&mut self) -> Result<(), GuiClipRefusal> {
+            self.clips.pop().map(|_| ()).ok_or(GuiClipRefusal::NoneOpen)
+        }
     }
 
     impl Recorder {
+        fn show(&mut self, rect: [f32; 4]) {
+            let mut clips = self.clips.iter();
+            if let Some(rect) = clips.try_fold(rect, |rect, &clip| clipped(rect, clip)) {
+                self.shown.push((rect, !self.clips.is_empty()));
+            }
+        }
+
         fn has(&self, part: &str) -> bool {
             self.texts.iter().any(|text| text.contains(part))
         }
@@ -1057,6 +1426,17 @@ mod tests {
     }
 
     fn drawn(map: &WorldMapScreen, mouse: [f32; 2], waypoints: &[Waypoint]) -> Recorder {
+        let mut recorder = Recorder::default();
+        draw_on(&mut recorder, map, mouse, waypoints);
+        recorder
+    }
+
+    fn draw_on(
+        recorder: &mut Recorder,
+        map: &WorldMapScreen,
+        mouse: [f32; 2],
+        waypoints: &[Waypoint],
+    ) {
         let territories = TerritoryIndex::new(vec![Territory {
             name: "Ragni Plains".into(),
             guild_name: "Testers".into(),
@@ -1068,11 +1448,10 @@ mod tests {
             end_z: -1700,
             acquired_iso: String::new(),
         }]);
-        let mut recorder = Recorder::default();
         let player = Some((PLAYER_POS, Some(0.0)));
         let tiles = &mut MapTileLoader::default();
-        map.render(&mut recorder, mouse, player, waypoints, &territories, tiles);
-        recorder
+        map.render(recorder, mouse, player, waypoints, &territories, tiles);
+        assert!(recorder.clips.is_empty(), "every clip is closed");
     }
 
     #[test]
@@ -1213,11 +1592,12 @@ mod tests {
         for part in ["Home", "Ragni", "Ragni Plains [TST]", "[Esc] Close"] {
             assert!(frame.has(part), "{part}");
         }
-        assert!(frame.has("X: -800  Z: -1560  |  Ragni Plains - Testers [TST]"));
-        assert!(frame.fills.iter().any(|fill| fill.1 == 0x4012_3456));
+        assert!(frame.has("X: -800  Z: -1560"));
+        let fill = guild_rgb("Testers", "TST") | HOVERED_FILL_ALPHA;
+        assert!(frame.fills.iter().any(|drawn| drawn.1 == fill));
         // The waypoint is 5 pixels right of and below the middle.
         let frame = drawn(&map, [405.0, 305.0], &waypoints);
-        assert!(frame.has("|  Home (-790, -1590)"));
+        assert!(frame.has("X: -790, Z: -1590"));
 
         map.key_pressed("key.keyboard.t", None);
         map.key_pressed("key.keyboard.p", None);
@@ -1386,21 +1766,22 @@ mod tests {
             assert_eq!(map.mouse_pressed(at, 0, VIEW), (Flow::Cancel, None));
             assert_eq!(map.drag_from, None);
         };
-        click(&mut map, Button::ZoomIn.rect());
+        let layout = Layout::new(VIEW);
+        click(&mut map, layout.button(Button::ZoomIn));
         assert!((map.camera.zoom() - 0.625).abs() < 1e-9);
-        click(&mut map, Button::ZoomOut.rect());
+        click(&mut map, layout.button(Button::ZoomOut));
         assert!((map.camera.zoom() - 0.5).abs() < 1e-9);
-        click(&mut map, Button::Territories.rect());
+        click(&mut map, layout.button(Button::Territories));
         assert!(!map.filter.is_shown(MapLayer::Territories));
-        click(&mut map, Button::Pois.rect());
+        click(&mut map, layout.button(Button::Pois));
         assert!(!map.filter.is_shown(MapLayer::Cities));
         map.camera.jump_to(0.0, 0.0);
-        click(&mut map, Button::Center.rect());
+        click(&mut map, layout.button(Button::Center));
         assert_near(middle(&map), (-800.0, -1600.0));
-        click(&mut map, SEARCH_RECT);
+        click(&mut map, layout.search);
         assert!(map.search.is_focused());
         // A right click on a button asks for no waypoint.
-        let [x, y, ..] = Button::ZoomIn.rect();
+        let [x, y, ..] = layout.button(Button::ZoomIn);
         assert_eq!(map.mouse_pressed([x, y], 1, VIEW).1, None);
     }
 
@@ -1416,5 +1797,215 @@ mod tests {
         for line in ["Ragni Plains", "Testers [TST]"] {
             assert!(frame.texts.iter().any(|text| text == line), "{line}");
         }
+    }
+
+    #[test]
+    fn nothing_of_the_map_leaves_its_viewport() {
+        // Waypoints all over, with names long enough to reach past any edge.
+        let waypoints: Vec<Waypoint> = (0..900)
+            .map(|n| {
+                let (x, z) = (-2300 + n % 30 * 100, -3100 + n / 30 * 100);
+                Waypoint::new("A rather long name", x, 0, z, WaypointKind::Custom)
+            })
+            .collect();
+        for size in [VIEW, [480.0, 270.0], [320.0, 240.0], [427.0, 241.0]] {
+            let layout = Layout::new(size);
+            let [left, top, width, height] = layout.map;
+            for notches in [-8.0, 0.0, 4.0, 12.0] {
+                let mut map = opened();
+                map.crosshair = true;
+                map.zoom_by(notches);
+                // Some with the player and the territory across an edge.
+                for pan in [
+                    [0.0, 0.0],
+                    [size[0] / 2.0, 0.0],
+                    [0.0, -size[1] / 2.0 + 24.0],
+                ] {
+                    map.set_viewport(size);
+                    map.camera.drag(pan[0].into(), pan[1].into());
+                    let corner = [left + width - 1.0, top + height - 1.0];
+                    let mut frame = Recorder {
+                        size,
+                        ..Recorder::default()
+                    };
+                    draw_on(&mut frame, &map, corner, &waypoints);
+                    let first = frame.shown.iter().position(|(_, on_map)| *on_map);
+                    let last = frame.shown.iter().rposition(|(_, on_map)| *on_map);
+                    let (first, last) = (first.unwrap(), last.unwrap());
+                    for ([x, y, w, h], _) in &frame.shown[first..=last] {
+                        let inside = *x >= left
+                            && *y >= top
+                            && x + w <= left + width + 0.01
+                            && y + h <= top + height + 0.01;
+                        assert!(inside, "{size:?} {notches} {:?}", [x, y, w, h]);
+                    }
+                    // Then the bars, opaque and clear of the map.
+                    for (rect, _) in &frame.shown[last + 1..] {
+                        assert!(!overlaps(*rect, layout.map), "{size:?} {rect:?}");
+                    }
+                    for bar in [layout.header, layout.footer] {
+                        let fill = (bar, ui::BG_HEADER | OPAQUE);
+                        assert!(frame.fills.contains(&fill));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rects_are_cut_to_the_clip() {
+        let clip = [10.0, 20.0, 100.0, 50.0];
+        assert_eq!(clipped([0.0, 0.0, 500.0, 500.0], clip), Some(clip));
+        let inside = [20.0, 30.0, 5.0, 5.0];
+        assert_eq!(clipped(inside, clip), Some(inside));
+        assert_eq!(
+            clipped([5.0, 60.0, 10.0, 50.0], clip),
+            Some([10.0, 60.0, 5.0, 10.0])
+        );
+        assert_eq!(clipped([0.0, 0.0, 10.0, 20.0], clip), None);
+        assert_eq!(clipped([200.0, 30.0, 10.0, 10.0], clip), None);
+    }
+
+    #[test]
+    fn the_backdrop_is_opaque_and_no_map_is_drawn_unclipped() {
+        let mut frame = Recorder {
+            refuses_clips: true,
+            ..Recorder::default()
+        };
+        draw_on(&mut frame, &opened(), MIDDLE, &[]);
+        let (rect, color) = frame.fills[0];
+        assert_eq!((rect, color >> 24), ([0.0, 0.0, 800.0, 600.0], 0xFF));
+        assert!(!frame.has("Ragni"));
+        assert!(frame.has("[Esc] Close"));
+    }
+
+    #[test]
+    fn the_toolbar_has_room_for_everything() {
+        for size in [VIEW, [480.0, 270.0], [427.0, 240.0], [320.0, 240.0]] {
+            let layout = Layout::new(size);
+            let mut row = vec![layout.search];
+            row.extend(Button::ALL.map(|button| layout.button(button)));
+            row.push(layout.coordinates());
+            for (index, rect) in row.iter().enumerate() {
+                assert_eq!(clipped(*rect, layout.header), Some(*rect), "{size:?}");
+                assert!(row[..index].iter().all(|other| !overlaps(*other, *rect)));
+            }
+            assert!(row[row.len() - 1][2] >= 80.0, "{size:?}");
+            // The middle of the map is that of the window.
+            let [x, y, w, h] = layout.map;
+            assert_eq!([x + w / 2.0, y + h / 2.0], size.map(|n| n / 2.0));
+        }
+    }
+
+    #[test]
+    fn guild_colors_are_stable_distinct_and_bright() {
+        let names = ["Testers", "Avicia", "The Aquarium", "Eden", "a", "b", "c"];
+        let colors = names.map(|name| guild_rgb(name, "TAG"));
+        for (index, color) in colors.iter().enumerate() {
+            assert_eq!(*color, guild_rgb(names[index], "another tag"));
+            assert!(!colors[..index].contains(color), "{}", names[index]);
+            let channels = [color >> 16, color >> 8 & 0xFF, color & 0xFF];
+            let (min, max) = (channels.iter().min(), channels.iter().max());
+            let (min, max) = (*min.unwrap(), *max.unwrap());
+            assert!((160..=245).contains(&max) && max - min >= 80, "{color:06X}");
+        }
+        // Pinned: it must not change from one session or build to the next.
+        assert_eq!(guild_rgb("Testers", "TST"), 0x00D5_E963);
+        assert_eq!(guild_rgb("", "TST"), guild_rgb("TST", ""));
+        assert_eq!(guild_rgb("", ""), UNCLAIMED_RGB);
+        for alpha in [FILL_ALPHA, HOVERED_FILL_ALPHA] {
+            let share = f64::from(alpha >> 24) / 255.0;
+            assert!((0.25..=0.35).contains(&share), "{share}");
+        }
+    }
+
+    fn with_cdn_pois() -> WorldMapScreen {
+        let mut map = opened();
+        // North of the player, apart from each other and from the territory's name.
+        let poi = |(row, (name, layer)): (i32, (&str, MapLayer))| {
+            MapPoi::new(name, layer, -800, -1610 - row * 8)
+        };
+        let pois = [
+            ("Ragni", MapLayer::Cities),
+            ("Decrepit Sewers", MapLayer::Dungeons),
+            ("Nest of the Grootslangs", MapLayer::Raids),
+            ("Maltic", MapLayer::Places),
+            ("Boss", MapLayer::BossAltars),
+            ("Hollow", MapLayer::Caves),
+            ("Vault", MapLayer::Banks),
+            ("Anvil", MapLayer::Services),
+        ];
+        map.set_cdn_pois(
+            pois.into_iter()
+                .zip(0..)
+                .map(|(p, n)| poi((n, p)))
+                .collect(),
+        );
+        map
+    }
+
+    #[test]
+    fn minor_places_appear_when_zoomed_in() {
+        let mut map = with_cdn_pois();
+        let shown = |map: &WorldMapScreen, zoom| -> Vec<String> {
+            let markers = map.shown_markers(&[], zoom).skip(builtin_map_pois().len());
+            markers.map(|marker| marker.name.to_owned()).collect()
+        };
+        // Ragni is the built-in one.
+        assert_eq!(shown(&map, 0.04).len(), 2);
+        let wide = shown(&map, 0.15);
+        assert!(wide.contains(&"Maltic".into()) && wide.contains(&"Boss".into()));
+        assert!(!wide.contains(&"Hollow".into()));
+        assert!(!shown(&map, 0.5).contains(&"Hollow".into()));
+        assert!(shown(&map, 1.0).contains(&"Hollow".into()));
+        assert!(!shown(&map, 1.0).contains(&"Vault".into()));
+        assert_eq!(shown(&map, 2.0).len(), 7);
+
+        let has = |frame: &Recorder, name: &str| frame.texts.iter().any(|text| text == name);
+        let frame = drawn(&map, [20.0, 100.0], &[]);
+        assert!(has(&frame, "Decrepit Sewers") && !has(&frame, "Vault"));
+        map.zoom_by(8.0);
+        let frame = drawn(&map, [20.0, 100.0], &[]);
+        assert!(has(&frame, "Vault") && has(&frame, "Anvil"));
+        // The toggle hides them all.
+        map.key_pressed("key.keyboard.p", None);
+        assert_eq!(map.shown_markers(&[], 8.0).count(), 0);
+        // A search finds them at any zoom.
+        let mut map = with_cdn_pois();
+        map.search.focus();
+        type_text(&mut map, "vault");
+        assert_eq!(map.shown_markers(&[], 0.04).count(), 1);
+        assert!(map.search_jump(&[], &TerritoryIndex::default()));
+        assert_near(middle(&map), (-800.0, -1658.0));
+    }
+
+    #[test]
+    fn cdn_places_add_to_the_built_in_ones() {
+        let mut map = opened();
+        let builtin = map.pois.clone();
+        // As `WynntilsApi::pois` lists them, the built-in ones included.
+        let mut pois = builtin.clone();
+        pois.push(MapPoi::new("Hollow", MapLayer::Caves, 1, 2));
+        for _ in 0..2 {
+            map.set_cdn_pois(pois.clone());
+            assert_eq!(map.pois, pois);
+        }
+        map.set_cdn_pois(Vec::new());
+        assert_eq!(map.pois, builtin);
+    }
+
+    #[test]
+    fn toggles_show_their_state() {
+        let mut map = opened();
+        let pills = |map: &WorldMapScreen| {
+            let frame = drawn(map, MIDDLE, &[]);
+            let active = frame.fills.iter().filter(|f| f.1 == ui::PILL_ACTIVE_BG);
+            active.count()
+        };
+        assert_eq!(pills(&map), 2);
+        map.key_pressed("key.keyboard.t", None);
+        assert_eq!(pills(&map), 1);
+        map.key_pressed("key.keyboard.p", None);
+        assert_eq!(pills(&map), 0);
     }
 }
