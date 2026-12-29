@@ -25,4 +25,5 @@ pub mod text_strip;
 pub mod trackers;
 pub mod trade_market;
 pub mod waypoints;
+pub mod world_map;
 pub mod wynn_detect;
