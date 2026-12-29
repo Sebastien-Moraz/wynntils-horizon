@@ -3,7 +3,11 @@
 //! Two forms are read. The classic one is text: `❤ 1500/2000   12 NE -340   ✺ 80/100`, with a
 //! spell as `L-R-?`. The current one draws digits and clicks with glyphs of the resource pack's
 //! font, so they must be decoded before anything strips private-use codepoints.
+//!
+//! [`parse_styled`] also keeps the coordinates apart by their font, and reads the meters drawn
+//! around the crosshair: sprint or breath, powder special and awakened charge.
 
+use super::styled_text::StyledText;
 use super::text_strip::{clean, strip_codes};
 
 /// A value out of its maximum.
@@ -76,6 +80,183 @@ pub fn parse(raw: &str) -> ActionBar {
         coordinates: glyph_coordinates(&glyphs).or_else(|| coordinates(&text)),
         spell: glyph_spell(&glyphs).or_else(|| text_spell(&text)),
     }
+}
+
+// Styled lines.
+
+/// The font of the coordinates banner, which shares its codepoints with the rest of the line.
+const COORDINATES_FONT: &str = "minecraft:hud/gameplay/default/top_right";
+
+/// What the sprint meter is measuring. A full or empty plain meter doesn't say which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeterKind {
+    Sprint,
+    Breath,
+    Either,
+}
+
+/// The sprint or breath meter, in steps: 25, or 32 for the ultimate one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Meter {
+    pub kind: MeterKind,
+    pub gauge: Gauge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Element {
+    Air,
+    Earth,
+    Fire,
+    Thunder,
+    Water,
+}
+
+/// The powder special charge. An empty one has no element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowderCharge {
+    pub element: Option<Element>,
+    pub percent: u8,
+}
+
+/// The awakened (ultimate) charge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Awakened {
+    /// Which of the 15 glyph sets draws it, from 0.
+    pub set: u8,
+    /// Out of 22.
+    pub progress: Gauge,
+}
+
+/// What one styled action bar line told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StyledActionBar {
+    pub bar: ActionBar,
+    pub meter: Option<Meter>,
+    pub powder: Option<PowderCharge>,
+    pub awakened: Option<Awakened>,
+}
+
+/// Reads an action bar line with its fonts. A line that lost them is read as [`parse`] does.
+pub fn parse_styled(text: &StyledText) -> StyledActionBar {
+    let banner: String = text
+        .parts_with_font(COORDINATES_FONT)
+        .map(|part| part.text.as_str())
+        .collect();
+    let body: String = text
+        .split_by_font(COORDINATES_FONT)
+        .iter()
+        .map(StyledText::plain)
+        .collect();
+    let mut bar = parse(&body);
+    bar.coordinates = parse(&banner)
+        .coordinates
+        .or(bar.coordinates)
+        // The banner may be only partly in its font.
+        .or_else(|| parse(&text.plain()).coordinates);
+    let glyphs: Vec<char> = strip_codes(&body).chars().collect();
+    StyledActionBar {
+        bar,
+        meter: meter(&glyphs),
+        powder: powder_charge(&glyphs),
+        awakened: awakened(&glyphs),
+    }
+}
+
+// The meters: one glyph between two spacers that say which meter it is.
+
+/// The first glyph `read` knows that stands between the spacers `open` and `close`.
+fn framed<T>(
+    glyphs: &[char],
+    open: char,
+    close: char,
+    read: impl Fn(char) -> Option<T>,
+) -> Option<T> {
+    glyphs.windows(3).find_map(|w| {
+        (w[0] == open && w[2] == close)
+            .then(|| read(w[1]))
+            .flatten()
+    })
+}
+
+/// How far `c` is into the `len` glyphs starting at `first`.
+fn offset(c: char, first: u32, len: u32) -> Option<u32> {
+    u32::from(c).checked_sub(first).filter(|&i| i < len)
+}
+
+/// A meter that drains: its first glyph is the full one.
+fn drained(c: char, first: u32, steps: u32, kind: MeterKind) -> Option<Meter> {
+    let used = offset(c, first, steps)?;
+    Some(Meter {
+        kind,
+        gauge: Gauge {
+            current: steps - used,
+            max: steps,
+        },
+    })
+}
+
+fn meter(glyphs: &[char]) -> Option<Meter> {
+    let either = |current| Meter {
+        kind: MeterKind::Either,
+        gauge: Gauge { current, max: 25 },
+    };
+    framed(glyphs, '\u{CFFF4}', '\u{CFFF3}', |c| match c {
+        '\u{E090}' => Some(either(25)),
+        '\u{E091}' => Some(either(0)),
+        _ => drained(c, 0xE0A0, 25, MeterKind::Sprint)
+            .or_else(|| drained(c, 0xE0C0, 25, MeterKind::Breath)),
+    })
+    .or_else(|| {
+        framed(glyphs, '\u{CFFE8}', '\u{CFFE7}', |c| {
+            drained(c, 0xE4F0, 32, MeterKind::Sprint)
+                .or_else(|| drained(c, 0xE510, 32, MeterKind::Breath))
+        })
+    })
+}
+
+/// Ten glyphs per element from U+E020, each a tenth of the charge, and U+E010 for none. These
+/// codepoints are digits and bars elsewhere on the line, so only the spacers tell them apart.
+fn powder_charge(glyphs: &[char]) -> Option<PowderCharge> {
+    const ELEMENTS: [Element; 5] = [
+        Element::Air,
+        Element::Earth,
+        Element::Fire,
+        Element::Thunder,
+        Element::Water,
+    ];
+    (1..glyphs.len().saturating_sub(1)).find_map(|at| {
+        let before = &glyphs[..at];
+        let opened = before.ends_with(&['\u{CFFF0}'])
+            || before.ends_with(&['\u{CFFEF}', '\u{CFFFF}', '\u{1}']);
+        if !opened || !matches!(glyphs[at + 1], '\u{CFFEE}' | '\u{CFFEF}') {
+            return None;
+        }
+        if glyphs[at] == '\u{E010}' {
+            return Some(PowderCharge {
+                element: None,
+                percent: 0,
+            });
+        }
+        // Sixteen codepoints apart, ten of them used.
+        let index = offset(glyphs[at], 0xE020, 0x50)?;
+        let step = u8::try_from(index % 16).ok().filter(|&step| step < 10)?;
+        Some(PowderCharge {
+            element: Some(*ELEMENTS.get(usize::try_from(index / 16).ok()?)?),
+            percent: (step + 1) * 10,
+        })
+    })
+}
+
+/// Fifteen sets of 22 glyphs, 32 codepoints apart from U+E300.
+fn awakened(glyphs: &[char]) -> Option<Awakened> {
+    framed(glyphs, '\u{CFFF0}', '\u{CFFEF}', |c| {
+        let index = offset(c, 0xE300, 15 * 32)?;
+        let current = index % 32;
+        Some(Awakened {
+            set: u8::try_from(index / 32).ok()?,
+            progress: (current < 22).then_some(Gauge { current, max: 22 })?,
+        })
+    })
 }
 
 // The resource pack's glyphs.
@@ -338,6 +519,7 @@ fn number(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::styled_text::PartStyle;
     use crate::core::text_strip::live_dump;
 
     const L: Option<Click> = Some(Click::Left);
@@ -521,6 +703,178 @@ mod tests {
             .fraction(),
             0.25
         );
+    }
+
+    /// Runs of text, each in a font or in the default one.
+    fn styled(runs: &[(&str, Option<&str>)]) -> StyledText {
+        let mut out = StyledText::default();
+        for &(text, font) in runs {
+            let style = PartStyle {
+                font: font.map(str::to_owned),
+                ..PartStyle::default()
+            };
+            out.push(text, &style);
+        }
+        out
+    }
+
+    fn banner(x: &str, facing: &str, z: &str) -> String {
+        let field = |text: &str| -> String {
+            text.chars()
+                .map(|c| {
+                    let code = match c {
+                        '-' => 0xE063,
+                        '0'..='9' => 0xE020 + u32::from(c) - u32::from('0'),
+                        _ => 0xE000 + u32::from(c) - u32::from('A'),
+                    };
+                    char::from_u32(code).unwrap()
+                })
+                .collect()
+        };
+        format!(
+            "\u{E060}\u{E061}{}\u{E061}{}\u{E061}{}\u{E061}\u{E064}",
+            field(x),
+            field(facing),
+            field(z)
+        )
+    }
+
+    #[test]
+    fn styled_plain_line_matches_parse() {
+        let line = "§c❤ 1500/2000   -12 NE 567   L-R-?   §b✺ 80/100";
+        let read = parse_styled(&StyledText::from_legacy(line));
+        assert_eq!(read.bar, parse(line));
+        assert_eq!(read.bar, parse_styled(&StyledText::from_plain(line)).bar);
+        assert_eq!((read.meter, read.powder, read.awakened), (None, None, None));
+        assert_eq!(
+            parse_styled(&StyledText::default()),
+            StyledActionBar::default()
+        );
+    }
+
+    #[test]
+    fn styled_coordinates_come_from_their_font() {
+        let top_right = banner("-5", "N", "7");
+        let other = banner("1", "S", "2");
+        for font in [COORDINATES_FONT, "hud/gameplay/default/top_right"] {
+            let read = parse_styled(&styled(&[
+                (&other, None),
+                (&top_right, Some(font)),
+                ("❤ 15/20", None),
+            ]));
+            assert_eq!(
+                read.bar.coordinates,
+                Some(Coordinates {
+                    x: -5,
+                    y: None,
+                    z: 7
+                })
+            );
+            assert_eq!(read.bar.health, gauge_of(15, 20));
+        }
+        // Text in that font is no part of the values.
+        let read = parse_styled(&styled(&[
+            ("9/9", Some(COORDINATES_FONT)),
+            ("[1, 2, 3] ❤ 15/20", None),
+        ]));
+        assert_eq!(read.bar.health, gauge_of(15, 20));
+        assert_eq!(read.bar.coordinates.map(|c| c.y), Some(Some(2)));
+        // A banner split across fonts is still found.
+        let (head, tail) = top_right.split_at('\u{E060}'.len_utf8());
+        let read = parse_styled(&styled(&[(head, Some(COORDINATES_FONT)), (tail, None)]));
+        assert_eq!(read.bar.coordinates.map(|c| c.x), Some(-5));
+    }
+
+    #[test]
+    fn sprint_and_breath_meters() {
+        let read = |open: char, c: char, close: char| {
+            let line = format!("{open}{c}{close}");
+            parse_styled(&StyledText::from_plain(&line))
+                .meter
+                .map(|m| (m.kind, m.gauge.current, m.gauge.max))
+        };
+        let normal = |c| read('\u{CFFF4}', c, '\u{CFFF3}');
+        assert_eq!(normal('\u{E090}'), Some((MeterKind::Either, 25, 25)));
+        assert_eq!(normal('\u{E091}'), Some((MeterKind::Either, 0, 25)));
+        assert_eq!(normal('\u{E0A0}'), Some((MeterKind::Sprint, 25, 25)));
+        assert_eq!(normal('\u{E0B8}'), Some((MeterKind::Sprint, 1, 25)));
+        assert_eq!(normal('\u{E0B9}'), None);
+        assert_eq!(normal('\u{E0C5}'), Some((MeterKind::Breath, 20, 25)));
+        let ultimate = |c| read('\u{CFFE8}', c, '\u{CFFE7}');
+        assert_eq!(ultimate('\u{E4F0}'), Some((MeterKind::Sprint, 32, 32)));
+        assert_eq!(ultimate('\u{E52F}'), Some((MeterKind::Breath, 1, 32)));
+        assert_eq!(ultimate('\u{E090}'), None);
+    }
+
+    #[test]
+    fn powder_special_charge() {
+        let read = |line: &str| {
+            parse_styled(&StyledText::from_plain(line))
+                .powder
+                .map(|p| (p.element, p.percent))
+        };
+        assert_eq!(read("\u{CFFF0}\u{E010}\u{CFFEF}"), Some((None, 0)));
+        assert_eq!(
+            read("\u{CFFF0}\u{E020}\u{CFFEF}"),
+            Some((Some(Element::Air), 10))
+        );
+        assert_eq!(
+            read("\u{CFFEF}\u{CFFFF}\u{1}\u{E069}\u{CFFEE}"),
+            Some((Some(Element::Water), 100))
+        );
+        assert_eq!(read("\u{CFFF0}\u{E02A}\u{CFFEF}"), None);
+        assert_eq!(read("\u{CFFF0}\u{E070}\u{CFFEF}"), None);
+        assert_eq!(read("\u{CFFFF}\u{E020}\u{CFFEF}"), None);
+    }
+
+    #[test]
+    fn awakened_charge() {
+        let read = |c: char| {
+            let line = format!("\u{CFFF0}{c}\u{CFFEF}");
+            parse_styled(&StyledText::from_plain(&line))
+        };
+        let full = read('\u{E4D5}').awakened.unwrap();
+        assert_eq!((full.set, full.progress.current), (14, 21));
+        let empty = read('\u{E320}').awakened.unwrap();
+        assert_eq!((empty.set, empty.progress.current), (1, 0));
+        assert_eq!(read('\u{E316}').awakened, None);
+        assert_eq!(read('\u{E4E0}').awakened, None);
+        assert_eq!(read('\u{E300}').powder, None);
+    }
+
+    #[test]
+    fn styled_spell_inputs() {
+        let line = "\u{CFFE0}\u{E101} \u{E106} \u{E100} \u{E106} \u{E102}\u{CFFE0}";
+        let read = parse_styled(&styled(&[(
+            line,
+            Some("hud/gameplay/default/center_middle"),
+        )]));
+        assert_eq!(read.bar.spell, Some(SpellCast([R, L, None])));
+    }
+
+    #[test]
+    fn styled_live_capture() {
+        let line = live_dump::value("action_bar").unwrap();
+        // The dump kept no styles: the banner ends at its right edge.
+        let end = line.find('\u{E064}').unwrap() + '\u{E064}'.len_utf8();
+        let (coordinates, rest) = line.split_at(end);
+        let read = parse_styled(&styled(&[
+            (coordinates, Some(COORDINATES_FONT)),
+            (rest, None),
+        ]));
+        assert_eq!(read.bar, parse(&line));
+        assert_eq!(read, parse_styled(&StyledText::from_plain(&line)));
+        assert_eq!(
+            read.meter,
+            Some(Meter {
+                kind: MeterKind::Either,
+                gauge: Gauge {
+                    current: 25,
+                    max: 25
+                }
+            })
+        );
+        assert_eq!((read.powder, read.awakened), (None, None));
     }
 
     #[test]
