@@ -68,6 +68,8 @@ pub struct HudExtras<'a> {
     pub chest_dry_streak: Option<u32>,
     pub total_chests: Option<u32>,
     pub active_chat_tab: Option<&'a str>,
+    /// Which way the quest or the nearest waypoint is, as `▶ Name (142m SE)`.
+    pub compass: Option<&'a str>,
 }
 
 /// One row of a panel, with its color. Only lines put together for this frame are owned.
@@ -186,7 +188,7 @@ fn status_rows(view: &HudView) -> Vec<Row<'_>> {
 fn overlay_rows<'a>(view: &'a HudView, extras: &HudExtras<'a>, id: &str) -> Vec<Row<'a>> {
     match id {
         overlay_layout::STATUS => status_rows(view),
-        overlay_layout::QUEST => quest_rows(view),
+        overlay_layout::QUEST => quest_rows(view, extras),
         overlay_layout::LOOTRUN => {
             let chests = chest_line(extras).map(|line| Row::line(line, BADGE_TEXT));
             tracker_row(view, true).into_iter().chain(chests).collect()
@@ -215,8 +217,9 @@ fn tracker_row(view: &HudView, lootrun: bool) -> Option<Row<'_>> {
         .map(|line| Row::line(line, TRACKER_TEXT))
 }
 
-/// The world and quest, the quest's next step and where it is, and the mini-quest's count.
-fn quest_rows(view: &HudView) -> Vec<Row<'_>> {
+/// The world and quest, the quest's next step, the compass, and the mini-quest's count. Without a
+/// compass line, the quest's position is written instead.
+fn quest_rows<'a>(view: &'a HudView, extras: &HudExtras<'a>) -> Vec<Row<'a>> {
     let mut rows = Vec::new();
     rows.extend(
         view.badge
@@ -227,7 +230,9 @@ fn quest_rows(view: &HudView) -> Vec<Row<'_>> {
         if !quest.objective.is_empty() {
             rows.push(Row::line(quest.objective.as_str(), TEXT));
         }
-        if let Some(at) = quest.coords {
+        if let Some(at) = quest.coords
+            && extras.compass.is_none()
+        {
             let line = match at.y {
                 Some(y) => format!("Compass {}, {y}, {}", at.x, at.z),
                 None => format!("Compass {}, {}", at.x, at.z),
@@ -235,6 +240,7 @@ fn quest_rows(view: &HudView) -> Vec<Row<'_>> {
             rows.push(Row::line(line, TRACKER_TEXT));
         }
     }
+    rows.extend(extras.compass.map(|line| Row::line(line, TRACKER_TEXT)));
     if let Some(mini) = &view.mini_quest {
         let space = if mini.target.is_empty() { "" } else { " " };
         let line = format!(
@@ -686,6 +692,7 @@ mod tests {
             chest_dry_streak: Some(7),
             total_chests: Some(42),
             active_chat_tab: Some("Guild"),
+            compass: Some("◥ Q (142m SE)"),
         }
     }
 
@@ -734,7 +741,7 @@ mod tests {
             [
                 "WC12 | A quest with quite a long name",
                 "Go to [10, 64, -20]",
-                "Compass 10, 64, -20",
+                "◥ Q (142m SE)",
                 "Slay Zombies 25/50",
             ]
         );
@@ -770,6 +777,9 @@ mod tests {
             lines(&view, &none, overlay_layout::LOOTRUN),
             ["Lootrun 3/10"]
         );
+        // The quest's position stands in for the compass.
+        let quest = lines(&view, &none, overlay_layout::QUEST);
+        assert_eq!(quest[2], "Compass 10, 64, -20");
         for spec in default_layout() {
             let empty = lines(&HudView::default(), &none, &spec.id);
             assert!(empty.is_empty(), "{}", spec.id);

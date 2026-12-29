@@ -9,9 +9,6 @@ use crate::core::chat::{
     format_timestamp,
 };
 use crate::core::item_encoding::{EncodedItem, extract_encoded_items};
-use crate::core::items::StatUnit;
-use crate::core::quests::{Discovery, DiscoveryTracker};
-use crate::core::text_strip::clean;
 use crate::features::styled_text::from_mod_text;
 
 /// A chat line read with its styles.
@@ -22,11 +19,10 @@ pub struct StyledChatResult {
     pub recipient: RecipientType,
     /// [`FilterDecision::Hide`] for a muted channel, or a line the tab doesn't show.
     pub decision: FilterDecision,
-    /// A summary of each item shared in the line, in order.
-    pub shared_items: Vec<String>,
-    /// The discovery the line announces. It is reported again if announced again, so count it
-    /// through a [`DiscoveryTracker`] that lasts the session.
-    pub discovery: Option<Discovery>,
+    /// The items shared in the line, in order.
+    pub shared_items: Vec<EncodedItem>,
+    /// Whether a player or an NPC says the line, which then announces nothing.
+    pub said: bool,
 }
 
 /// Classifies a chat line received now, and decides whether to show it.
@@ -65,7 +61,6 @@ pub fn process_styled(text: &Text, filter: &mut ChatFilter, tab: ChatTab) -> Sty
         decision = FilterDecision::Hide;
     }
 
-    // What someone says is never an announcement, whatever their nickname.
     let said = matches!(
         recipient,
         RecipientType::Local
@@ -76,51 +71,13 @@ pub fn process_styled(text: &Text, filter: &mut ChatFilter, tab: ChatTab) -> Sty
             | RecipientType::Global
             | RecipientType::NpcDialogue
     );
-    let discovery = if said {
-        None
-    } else {
-        DiscoveryTracker::new().observe_chat(&styled.plain())
-    };
-
     StyledChatResult {
         message,
         recipient,
         decision,
-        shared_items: items.iter().map(format_shared_item_summary).collect(),
-        discovery,
+        shared_items: items,
+        said,
     }
-}
-
-/// One line describing a shared item, as `Name (shiny: Stat 5) | Walk Speed +27% | 2 powders`.
-pub fn format_shared_item_summary(item: &EncodedItem) -> String {
-    // The names come from another player: no formatting codes or line breaks.
-    let mut out = clean(&item.name);
-    if let Some(shiny) = &item.shiny {
-        out.push_str(&format!(" (shiny: {} {})", clean(&shiny.name), shiny.count));
-    }
-    for identification in &item.identifications {
-        let unit = match identification.unit {
-            StatUnit::Percent => "%",
-            StatUnit::Per3s => "/3s",
-            StatUnit::Per4s => "/4s",
-            StatUnit::Per5s => "/5s",
-            StatUnit::Tier => " tier",
-            StatUnit::Raw => "",
-        };
-        let name = clean(&identification.name);
-        out.push_str(&format!(" | {name} {:+}{unit}", identification.value));
-    }
-    let counted = |count: u64, word: &str| {
-        let plural = if count == 1 { "" } else { "s" };
-        format!(" | {count} {word}{plural}")
-    };
-    if !item.powders.is_empty() {
-        out.push_str(&counted(item.powders.len() as u64, "powder"));
-    }
-    if let Some(rerolls) = item.rerolls {
-        out.push_str(&counted(rerolls.into(), "reroll"));
-    }
-    out
 }
 
 /// The UTC time of day to show before a message, as `[HH:MM:SS] `.
@@ -139,8 +96,7 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::item_encoding::{Element, Identification, Powder, ShinyStat, encode};
-    use crate::core::quests::DiscoveryKind;
+    use crate::core::item_encoding::encode;
     use mod_api::text::TextStyle;
 
     fn colored(line: &str, color: &str) -> Text {
@@ -210,7 +166,7 @@ mod tests {
             process_styled(&line, &mut filter, ChatTab::All)
         };
         let first = share(&["Cataclysm", "Guardian"]);
-        assert_eq!(first.shared_items, ["Cataclysm", "Guardian"]);
+        assert_eq!(first.shared_items, [item("Cataclysm"), item("Guardian")]);
         assert_eq!(first.decision, FilterDecision::Allow);
         assert_eq!(share(&["Idol"]).decision, FilterDecision::Allow);
         assert_eq!(
@@ -220,58 +176,19 @@ mod tests {
     }
 
     #[test]
-    fn summaries_show_every_field_without_codes() {
-        let full = EncodedItem {
-            name: "§cCata\nclysm".into(),
-            rerolls: Some(1),
-            shiny: Some(ShinyStat {
-                name: "Mobs Killed".into(),
-                count: 5,
-            }),
-            powders: vec![
-                Powder {
-                    element: Element::Air,
-                    tier: 1,
-                };
-                2
-            ],
-            identifications: vec![
-                Identification {
-                    name: "Walk Speed".into(),
-                    unit: StatUnit::Percent,
-                    value: 27,
-                },
-                Identification {
-                    name: "Mana Steal".into(),
-                    unit: StatUnit::Per3s,
-                    value: -12,
-                },
-            ],
-        };
-        assert_eq!(
-            format_shared_item_summary(&full),
-            "Cata clysm (shiny: Mobs Killed 5) | Walk Speed +27% | Mana Steal -12/3s \
-             | 2 powders | 1 reroll"
-        );
-    }
-
-    #[test]
-    fn discoveries_are_reported_but_not_from_players() {
+    fn what_players_say_is_told_from_announcements() {
         let mut filter = ChatFilter::default();
-        let mut process = |line: &Text| process_styled(line, &mut filter, ChatTab::Guild);
-        let result = process(&Text::literal("§eArea Discovered: §fRagni (+5 Combat XP)"));
-        assert_eq!(
-            result.discovery,
-            Some(Discovery {
-                kind: DiscoveryKind::Territory,
-                name: "Ragni".into()
-            })
-        );
-        assert_eq!(result.decision, FilterDecision::Hide);
-
+        let mut said = |line: &Text| process_styled(line, &mut filter, ChatTab::Guild).said;
+        for line in [
+            "§eArea Discovered: §fRagni (+5 Combat XP)",
+            "[New Discovery] Ragni",
+            "[Trade Market] You sold 3x Dernic Ingot for 2le 3eb.",
+            "You bought Idol for 1le",
+        ] {
+            assert!(!said(&Text::literal(line)), "{line}");
+        }
         let local = colored("\u{E040}\u{E041}\u{E060} Area Discovered: Fake", "white");
-        let result = process(&local);
-        assert_eq!(result.recipient, RecipientType::Local);
-        assert_eq!(result.discovery, None);
+        assert!(said(&local));
+        assert!(said(&Text::literal("§e[Party] Bob: hi")));
     }
 }

@@ -1,13 +1,10 @@
 //! The tracked quest's waypoint, the compass line towards a waypoint, and the discoveries kept
 //! from one session to the next.
 
-// Nothing calls this module until `lib.rs` wires it.
-#![allow(dead_code)]
-
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::core::quests::{Discovery, DiscoveryKind, DiscoveryTracker, TrackedQuest};
+use crate::core::quests::{Discovery, DiscoveryKind, DiscoveryTracker};
 use crate::core::state::WynnState;
 use crate::core::text_strip::clean;
 use crate::core::waypoints::{Waypoint, WaypointStore};
@@ -71,34 +68,16 @@ pub fn format_compass_line(reading: &CompassReading) -> String {
     )
 }
 
-/// The tracked quest, whether or not the HUD is on.
-///
-/// `WynnState` only hands out the quest through the HUD, which the player may switch off, so
-/// this reads the lines of `/wynn status`.
-fn tracked_quest(state: &WynnState) -> Option<TrackedQuest> {
-    // The labels of the other lines; the quest's is its kind, which the server names.
-    const OTHERS: [&str; 8] = [
-        "World",
-        "Character",
-        "Health",
-        "Mana",
-        "Position",
-        "Spell",
-        "Area",
-        "Event",
-    ];
-    if !state.on_wynncraft() {
-        return None;
-    }
-    // The first two lines are the connection and the switches.
-    let mut lines = state.status().into_iter().skip(2);
-    let name = lines.find_map(|line| {
-        let (label, value) = line.split_once(": ")?;
-        (!OTHERS.contains(&label)).then(|| value.to_owned())
-    })?;
-    let task = lines.next();
-    let task = task.as_deref().and_then(|line| line.strip_prefix("Task: "));
-    Some(TrackedQuest::new(&name, task.unwrap_or_default()))
+/// What the compass points to: the quest's waypoint, or else the nearest of the player's own.
+pub fn compass_target(waypoints: &WaypointStore, [x, _, z]: [f64; 3]) -> Option<&Waypoint> {
+    let quest = waypoints.quest.as_ref().filter(|quest| quest.enabled);
+    quest.or_else(|| {
+        let own = waypoints.custom.iter().filter(|wp| wp.enabled);
+        own.min_by(|a, b| {
+            let [a, b] = [a, b].map(|wp| wp.horizontal_distance_to(x, z));
+            a.total_cmp(&b)
+        })
+    })
 }
 
 /// The quest waypoint's keeper and the discoveries found so far.
@@ -114,7 +93,8 @@ pub struct QuestCompass {
 
 impl QuestCompass {
     /// Keeps nothing on disk.
-    pub fn new() -> Self {
+    #[cfg(test)]
+    fn new() -> Self {
         Self::default()
     }
 
@@ -146,7 +126,9 @@ impl QuestCompass {
         state: &WynnState,
         waypoints: &mut WaypointStore,
     ) -> bool {
-        let target = tracked_quest(state).and_then(|quest| Some((quest.coords?, quest.name)));
+        let target = state
+            .tracked_quest()
+            .and_then(|quest| Some((quest.coords?, &quest.name)));
         let Some((at, name)) = target else {
             let remove = self.owns_waypoint && waypoints.quest.is_some();
             if remove {
@@ -160,9 +142,9 @@ impl QuestCompass {
         let same = waypoints
             .quest
             .as_ref()
-            .is_some_and(|old| old.name == name && (old.x, old.y, old.z) == (at.x, y, at.z));
+            .is_some_and(|old| old.name == *name && (old.x, old.y, old.z) == (at.x, y, at.z));
         if !same {
-            waypoints.set_quest(name, at.x, y, at.z);
+            waypoints.set_quest(name.clone(), at.x, y, at.z);
         }
         !same
     }
@@ -182,13 +164,14 @@ impl QuestCompass {
         self.persist(found)
     }
 
-    pub fn discoveries(&self) -> &DiscoveryTracker {
+    #[cfg(test)]
+    fn discoveries(&self) -> &DiscoveryTracker {
         &self.discoveries
     }
 
     /// The lines of `/wynn quests`.
     pub fn format_quests(&self, state: &WynnState) -> Vec<String> {
-        let Some(quest) = tracked_quest(state) else {
+        let Some(quest) = state.tracked_quest() else {
             return vec!["No tracked quest".to_owned()];
         };
         let mut lines = vec![format!("Tracked: {}", quest.name)];
@@ -492,6 +475,23 @@ mod tests {
             let reading = compute_compass([0.0, 0.0, 0.0], yaw, &at(0, 10));
             assert_eq!(reading.relative_arrow, arrow, "{yaw}");
         }
+    }
+
+    #[test]
+    fn the_compass_points_to_the_quest_or_the_nearest_own_waypoint() {
+        let mut store = WaypointStore::default();
+        let target = |store: &WaypointStore| {
+            compass_target(store, [0.0, 64.0, 0.0]).map(|waypoint| waypoint.name.clone())
+        };
+        assert_eq!(target(&store), None);
+        for (name, x, enabled) in [("Far", 90, true), ("Near", -20, true), ("Off", 1, false)] {
+            let mut waypoint = Waypoint::new(name, x, 64, 0, WaypointKind::Custom);
+            waypoint.enabled = enabled;
+            store.add_custom(waypoint);
+        }
+        assert_eq!(target(&store).as_deref(), Some("Near"));
+        store.set_quest("Envoy".to_owned(), 5000, 64, 0);
+        assert_eq!(target(&store).as_deref(), Some("Envoy"));
     }
 
     #[test]

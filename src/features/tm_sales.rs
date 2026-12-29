@@ -3,9 +3,6 @@
 //! The message shapes read here have not been checked against a live capture, and the Java
 //! reference mod has no pattern for them.
 
-// Nothing calls the ledger until the chat hook and `/wynn tm sales` are wired to it.
-#![allow(dead_code)]
-
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -181,14 +178,6 @@ impl TradeLedger {
         config_store::data_dir().join(FILE_NAME)
     }
 
-    pub fn load() -> io::Result<Self> {
-        Self::load_from(&Self::path())
-    }
-
-    pub fn save(&self) -> io::Result<()> {
-        self.save_to(&Self::path())
-    }
-
     /// A missing file is an empty ledger. Any other failure is an error, so that the caller
     /// doesn't save an empty ledger over a history it couldn't read.
     pub fn load_from(path: &Path) -> io::Result<Self> {
@@ -240,6 +229,59 @@ impl TradeLedger {
             }
         }
         ledger
+    }
+}
+
+/// The ledger in use, and whether it may be saved.
+#[derive(Debug, Default)]
+pub struct TradeSales {
+    ledger: TradeLedger,
+    /// The file the ledger is kept in; `None` if it couldn't be read, so that it is never replaced.
+    path: Option<PathBuf>,
+    /// Why trades aren't being saved.
+    error: Option<String>,
+}
+
+impl TradeSales {
+    /// The ledger of the mod's configuration directory.
+    pub fn load() -> Self {
+        Self::open(TradeLedger::path())
+    }
+
+    fn open(path: PathBuf) -> Self {
+        match TradeLedger::load_from(&path) {
+            Ok(ledger) => Self {
+                ledger,
+                path: Some(path),
+                error: None,
+            },
+            Err(error) => Self {
+                error: Some(error.to_string()),
+                ..Self::default()
+            },
+        }
+    }
+
+    /// Records and saves the trade a line of the server announces. Whether there was one.
+    pub fn on_chat(&mut self, plain: &str, now_secs: u64) -> bool {
+        let Some(trade) = parse_trade_chat(plain, now_secs) else {
+            return false;
+        };
+        self.ledger.record(trade);
+        if let Some(path) = &self.path {
+            let saved = self.ledger.save_to(path);
+            self.error = saved.err().map(|error| error.to_string());
+        }
+        true
+    }
+
+    /// The lines of `/wynn tm sales`.
+    pub fn format_summary(&self) -> Vec<String> {
+        let mut lines = self.ledger.format_summary();
+        if let Some(error) = &self.error {
+            lines.push(format!("Trades are not being saved: {error}"));
+        }
+        lines
     }
 }
 
@@ -455,5 +497,31 @@ mod tests {
         let summary = ledger.format_summary();
         assert_eq!(summary.len(), 4 + RECENT);
         assert!(summary[3].starts_with("Net: +"), "{}", summary[3]);
+    }
+
+    #[test]
+    fn announced_trades_are_saved_but_never_over_an_unreadable_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "wynntils_horizon_trade_sales_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(FILE_NAME);
+        const SALE: &str = "[Trade Market] You sold 3x Dernic Ingot for 2le 3eb.";
+
+        let mut sales = TradeSales::open(path.clone());
+        assert!(!sales.on_chat("Bob: You sold 1x Idol for 1le", 5));
+        assert!(!path.exists());
+        assert!(sales.on_chat(SALE, 5));
+        assert_eq!(TradeSales::open(path.clone()).ledger, sales.ledger);
+
+        std::fs::write(&path, b"\xFF").unwrap();
+        let mut sales = TradeSales::open(path.clone());
+        assert!(sales.on_chat(SALE, 5));
+        assert_eq!(sales.ledger.records.len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xFF");
+        let last = sales.format_summary().pop().unwrap();
+        assert!(last.starts_with("Trades are not being saved"), "{last}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

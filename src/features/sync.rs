@@ -11,8 +11,9 @@ const CONNECTION_TICKS: u64 = 10;
 const SIDEBAR_TICKS: u64 = 5;
 const TAB_LIST_TICKS: u64 = 20;
 
-/// Brings `state` up to date with the client. `tick` counts the calls.
-pub fn sync(host: &dyn ClientHost, state: &mut WynnState, tick: u64) {
+/// Brings `state` up to date with the client. `tick` counts the calls. Returns the title and
+/// subtitle that Wynncraft shows now, if any.
+pub fn sync(host: &dyn ClientHost, state: &mut WynnState, tick: u64) -> Option<[String; 2]> {
     let session = host.client_session();
     let mut joined = false;
     if tick.is_multiple_of(CONNECTION_TICKS) {
@@ -21,10 +22,14 @@ pub fn sync(host: &dyn ClientHost, state: &mut WynnState, tick: u64) {
         joined = state.set_connection(Connection::from_address(address));
     }
     if !state.on_wynncraft() {
-        return;
+        return None;
     }
     // Action bar packets don't reach `client_chat_received`; only overlay system messages do.
-    let action_bar = session.client_titles().and_then(|titles| titles.action_bar);
+    let (title, subtitle, action_bar) = session
+        .client_titles()
+        .map_or((None, None, None), |titles| {
+            (titles.title, titles.subtitle, titles.action_bar)
+        });
     let action_bar = action_bar.map(|text| from_mod_text(&text));
     state.update_action_bar_styled(action_bar.as_ref());
     if joined || tick.is_multiple_of(SIDEBAR_TICKS) {
@@ -46,4 +51,6 @@ pub fn sync(host: &dyn ClientHost, state: &mut WynnState, tick: u64) {
         });
         state.update_tab_list(parsed.unwrap_or_default());
     }
+    let subtitle = subtitle.map_or_else(String::new, |text| text.plain());
+    title.map(|title| [title.plain(), subtitle])
 }

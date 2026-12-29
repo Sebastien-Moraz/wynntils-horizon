@@ -2,7 +2,7 @@
 //! while Shift is held, how they compare with what is equipped.
 
 use mod_api::text::TextStyle;
-use mod_api::{ClientHost, EquipmentSlot, ItemTooltipEvent, Text};
+use mod_api::{ClientHost, EquipmentSlot, Hand, ItemStack, ItemTooltipEvent, Text};
 
 use crate::core::item_cache::ItemCache;
 use crate::core::item_compare::{EquipSlot, Trend, compare_items, format_diff_lines};
@@ -26,10 +26,25 @@ struct ItemSource {
 }
 
 impl ItemSource {
+    /// `None` for a stack without a name.
+    fn new(host: &dyn ClientHost, stack: &ItemStack) -> Option<Self> {
+        Some(Self {
+            id: stack.item().id(host),
+            name: stack.display_name(host)?,
+            lore: stack.lore(host),
+        })
+    }
+
     fn parse<'a>(&self, items: &'a mut ItemCache) -> Option<&'a WynnItem> {
         let lore: Vec<StyledText> = self.lore.iter().map(from_mod_text).collect();
         items.get_or_parse_styled(&self.id, &from_mod_text(&self.name), &lore)
     }
+}
+
+/// The Wynncraft item in the main hand.
+pub fn held_item(host: &dyn ClientHost, items: &mut ItemCache) -> Option<WynnItem> {
+    let stack = host.local_held_stack(Hand::Main)?;
+    ItemSource::new(host, &stack)?.parse(items).cloned()
 }
 
 /// Appends each stat's range and roll to its line, the overall roll to the item's name, and the
@@ -42,13 +57,8 @@ pub fn enrich(
     items: &mut ItemCache,
 ) {
     // Its plain form is made from this one, so there is none to fall back to.
-    let Some(name) = event.stack.display_name(host) else {
+    let Some(hovered) = ItemSource::new(host, event.stack) else {
         return;
-    };
-    let hovered = ItemSource {
-        id: event.stack.item().id(host),
-        name,
-        lore: event.stack.lore(host),
     };
     enrich_item(event.lines, &hovered, db, items);
 
@@ -64,13 +74,8 @@ pub fn enrich(
     let Some(worn) = equipment_slot(slot).and_then(|slot| host.local_equipment(slot)) else {
         return;
     };
-    let Some(name) = worn.display_name(host) else {
+    let Some(equipped) = ItemSource::new(host, &worn) else {
         return;
-    };
-    let equipped = ItemSource {
-        id: worn.item().id(host),
-        name,
-        lore: worn.lore(host),
     };
     compare_with_equipped(event.lines, &hovered, &equipped, db, items);
 }

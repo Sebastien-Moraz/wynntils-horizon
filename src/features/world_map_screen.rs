@@ -7,11 +7,12 @@ use std::cell::{Cell, RefCell};
 
 use mod_api::{DrawContext, Flow, ScreenView};
 
-use crate::core::map_tiles::{TileGrid, WorldRect as TileBounds};
+use crate::core::map_tiles::{Camera, ScreenRect, TileGrid, WorldRect as TileBounds};
 use crate::core::search::SearchBox;
 use crate::core::territories::{Territory, TerritoryIndex};
 use crate::core::waypoints::{Waypoint, WaypointKind, builtin_pois};
 use crate::core::world_map::{MapCamera, MapInput, MapLayer, PoiFilter, Viewport};
+use crate::features::map_tile_loader::MapTileLoader;
 
 pub const MOD_ID: &str = "wynntils_horizon";
 /// The key that opens the map.
@@ -223,17 +224,27 @@ impl WorldMapScreen {
             .screen_to_world(f64::from(mouse[0]), f64::from(mouse[1]))
     }
 
+    /// What the map shows in a window of that size, as the tile loader takes it.
+    pub fn tile_view(&self, viewport: [f32; 2]) -> (Camera, ScreenRect) {
+        let camera = self.camera_for(viewport);
+        let Viewport { width, height } = camera.viewport();
+        (
+            Camera::new(camera.center_x(), camera.center_z(), camera.zoom()),
+            ScreenRect::new(0.0, 0.0, width, height),
+        )
+    }
+
+    /// Draws the map over the loaded `tiles`. `player` is their position, and their yaw if known.
     pub fn draw(
         &self,
         draw: &mut dyn DrawContext,
         screen: &ScreenView<'_>,
-        player_pos: Option<[f64; 3]>,
-        player_yaw: Option<f32>,
+        player: Option<([f64; 3], Option<f32>)>,
         waypoints: &[Waypoint],
         territories: &TerritoryIndex,
+        tiles: &mut MapTileLoader,
     ) {
-        let player = player_pos.map(|pos| (pos, player_yaw));
-        self.render(draw, screen.mouse, player, waypoints, territories);
+        self.render(draw, screen.mouse, player, waypoints, territories, tiles);
     }
 
     /// [`draw`](Self::draw), from what it reads of the screen.
@@ -244,6 +255,7 @@ impl WorldMapScreen {
         player: Option<([f64; 3], Option<f32>)>,
         waypoints: &[Waypoint],
         territories: &TerritoryIndex,
+        tiles: &mut MapTileLoader,
     ) {
         let size = draw.size();
         let camera = self.camera_for(size);
@@ -260,6 +272,8 @@ impl WorldMapScreen {
             self.take_snapshot(waypoints, territories);
         }
         draw.fill([0.0, 0.0, size[0], size[1]], CANVAS);
+        let (tile_camera, area) = self.tile_view(size);
+        tiles.draw_tiles(draw, &tile_camera, area);
         draw_grid(draw, &camera, size);
 
         let shows_territories = self.filter.is_shown(MapLayer::Territories);
@@ -1027,7 +1041,8 @@ mod tests {
         }]);
         let mut recorder = Recorder::default();
         let player = Some((PLAYER_POS, Some(0.0)));
-        map.render(&mut recorder, mouse, player, waypoints, &territories);
+        let tiles = &mut MapTileLoader::default();
+        map.render(&mut recorder, mouse, player, waypoints, &territories, tiles);
         recorder
     }
 
@@ -1046,6 +1061,17 @@ mod tests {
         let (x, z) = map.world_at(at, VIEW);
         let (sx, sy) = map.camera_for(VIEW).world_to_screen(x, z);
         assert_near((sx, sy), (123.0, 456.0));
+    }
+
+    #[test]
+    fn tiles_are_placed_as_the_rest_of_the_map() {
+        let mut map = opened();
+        map.mouse_scrolled([100.0, 50.0], 2.0, VIEW);
+        let (camera, area) = map.tile_view(VIEW);
+        for at in [[0.0, 0.0], MIDDLE, [123.0, 456.0]] {
+            let world = camera.screen_to_world(&area, at[0].into(), at[1].into());
+            assert_near(world, map.world_at(at, VIEW));
+        }
     }
 
     #[test]

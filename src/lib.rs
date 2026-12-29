@@ -10,9 +10,10 @@ mod features;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use mod_api::text::{TextClick, TextStyle};
 use mod_api::{
     ClientChatReceivedEvent, ClientHost, ClientHttpResponseEvent, ClientTickPostEvent,
-    CommandEvent, Flow, GuiLayerDrawEvent, GuiLayerPreEvent, Hooks, InputKeyEvent,
+    CommandEvent, Flow, GuiLayerDrawEvent, GuiLayerPreEvent, Hooks, HttpOutcome, InputKeyEvent,
     ItemIconDrawEvent, ItemTooltipEvent, KeyAction, KeyMappingPreEvent, MinimapMarkersEvent,
     RegisterClientCommandsEvent, RegisterHudElementsEvent, RegistrationContext,
     RenderLevelStageEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
@@ -26,7 +27,7 @@ use crate::core::config::Config;
 use crate::core::containers::ContainerKind;
 use crate::core::emeralds::{EmeraldAmount, RateKind, SessionRateTracker, parse_emerald_pouch};
 use crate::core::item_cache::ItemCache;
-use crate::core::lootrun::LootrunPath;
+use crate::core::item_encoding;
 use crate::core::profiles::{ProfileOverrides, ProfileStore};
 use crate::core::spell_cast::SpellQueue;
 use crate::core::state::WynnState;
@@ -38,10 +39,15 @@ use crate::features::api_sync::ApiSync;
 use crate::features::commands::{self, WynnCommand};
 use crate::features::containers::ContainerSearch;
 use crate::features::hud::HudExtras;
+use crate::features::item_guide::{self, ItemGuideScreen};
 use crate::features::live_trackers::LiveTrackers;
+use crate::features::lootrun_manager::LootrunManager;
+use crate::features::map_tile_loader::MapTileLoader;
 use crate::features::overlay_editor::{self, HudEditorScreen};
+use crate::features::quest_compass::{self, QuestCompass};
 use crate::features::styled_text::from_mod_text;
 use crate::features::territory_sync::TerritorySync;
+use crate::features::tm_sales::TradeSales;
 use crate::features::trade_market_ui::{self, TradeMarketState};
 use crate::features::world_map_screen::{MAP_KEY, MOD_ID, MapAction, WorldMapScreen};
 use crate::features::{
@@ -54,6 +60,8 @@ const LEFT_BUTTON: i32 = 0;
 const PROFILES_FILE: &str = "profiles.toml";
 /// The time between two counts of the emeralds carried, for the HUD.
 const EMERALD_TICKS: u64 = 20;
+/// The most items of one chat line that are described.
+const MAX_SHARED_ITEMS: usize = 4;
 
 /// Which of the mod's screens is on Horizon's mod screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +70,7 @@ enum ActiveModScreen {
     None,
     HudEditor,
     WorldMap,
+    ItemGuide,
 }
 
 struct Shared {
@@ -73,7 +82,7 @@ struct Shared {
     items: ItemCache,
     waypoints: WaypointStore,
     active_waypoints: Vec<Waypoint>,
-    lootrun_path: Option<LootrunPath>,
+    lootrun: LootrunManager,
     chat_filter: ChatFilter,
     ticks: u64,
     last_overlay_chat: Option<String>,
@@ -97,6 +106,18 @@ struct Shared {
     emeralds_held: Option<u64>,
     session_start: Instant,
     territory_sync: TerritorySync,
+    map_tiles: MapTileLoader,
+    /// Whether `map_tiles` may hold textures, to be freed once the map is closed.
+    map_tiles_in_use: bool,
+    item_guide: ItemGuideScreen,
+    /// Whether the cached database is newer than what the guide shows.
+    item_guide_stale: bool,
+    quest_compass: QuestCompass,
+    /// The HUD's compass line, made every tick.
+    compass_line: Option<String>,
+    /// The title and subtitle seen last, to read each only once.
+    last_title: Option<[String; 2]>,
+    tm_sales: TradeSales,
 }
 
 impl Default for Shared {
@@ -126,7 +147,7 @@ impl Default for Shared {
             items: ItemCache::default(),
             waypoints,
             active_waypoints,
-            lootrun_path: None,
+            lootrun: LootrunManager::default(),
             chat_filter: ChatFilter::default(),
             ticks: 0,
             last_overlay_chat: None,
@@ -149,6 +170,14 @@ impl Default for Shared {
             emeralds_held: None,
             session_start: Instant::now(),
             territory_sync: TerritorySync::load_cached(),
+            map_tiles: MapTileLoader::default(),
+            map_tiles_in_use: false,
+            item_guide: ItemGuideScreen::default(),
+            item_guide_stale: true,
+            quest_compass: QuestCompass::load(),
+            compass_line: None,
+            last_title: None,
+            tm_sales: TradeSales::load(),
         }
     }
 }
@@ -184,6 +213,88 @@ impl Shared {
         } else {
             self.notices.push("Couldn't open the screen".to_owned());
         }
+    }
+
+    /// Loads the tiles of the map while it is open, and frees them once it is closed: the closing
+    /// hook can't free textures.
+    fn update_map_tiles(&mut self, host: &mut dyn ClientHost) {
+        if self.screen_of(host) == ActiveModScreen::WorldMap {
+            let (camera, area) = self.world_map.tile_view(self.last_viewport);
+            self.map_tiles.visible_and_request(host, &camera, area);
+            self.map_tiles_in_use = true;
+        } else if std::mem::take(&mut self.map_tiles_in_use) {
+            self.map_tiles.free_all(host);
+        }
+    }
+
+    /// Follows the tracked quest with its waypoint, and makes the compass line.
+    fn update_compass(&mut self, host: &dyn ClientHost) {
+        let changed = self
+            .quest_compass
+            .sync_quest_waypoint(&self.state, &mut self.waypoints);
+        if changed {
+            self.refresh_waypoints();
+        }
+        self.compass_line = None;
+        if !self.state.on_wynncraft() || !self.state.hud_enabled() {
+            return;
+        }
+        if let Some(position) = player_position(host)
+            && let Some([yaw, _]) = host.local_rotation()
+            && let Some(target) = quest_compass::compass_target(&self.waypoints, position)
+        {
+            let reading = quest_compass::compute_compass(position, yaw, target);
+            self.compass_line = Some(quest_compass::format_compass_line(&reading));
+        }
+    }
+
+    /// Opens the Item Guide on the next tick, and returns what kept it from having items.
+    fn open_item_guide(&mut self) -> Vec<String> {
+        self.pending_screen = ActiveModScreen::ItemGuide;
+        if self.item_guide_stale {
+            match self.item_guide.load_cached() {
+                Ok(_) => self.item_guide_stale = false,
+                Err(error) if !self.item_guide.is_loaded() => return vec![error],
+                // The items it has are still good.
+                Err(_) => {}
+            }
+        }
+        Vec::new()
+    }
+
+    /// Takes a new item database: at once if the guide is open, else when it next opens.
+    fn refresh_item_guide(&mut self, host: &dyn ClientHost, outcome: &HttpOutcome) {
+        let HttpOutcome::Response { status: 200, body } = outcome else {
+            return;
+        };
+        self.item_guide_stale = true;
+        if self.screen_of(host) == ActiveModScreen::ItemGuide
+            && let Ok(json) = std::str::from_utf8(body)
+            && self.item_guide.load_json(json).is_ok()
+        {
+            self.item_guide_stale = false;
+        }
+    }
+
+    /// Writes the held item's share string to the player's own chat, and returns its summary.
+    fn share_held_item(&mut self, host: &mut dyn ClientHost) -> Vec<String> {
+        let Some(item) = tooltips::held_item(host, &mut self.items) else {
+            return vec!["Hold a Wynncraft item to share it".to_owned()];
+        };
+        let db = Some(&self.api_sync.db);
+        let Some(encoded) = item_guide::encode_wynn_item(&item, db) else {
+            return vec!["Only identified gear can be shared".to_owned()];
+        };
+        let summary = item_encoding::decode(&encoded)
+            .map(|item| item_guide::format_shared_item(&item, db))
+            .unwrap_or_default();
+        // Its characters have no glyphs to select, so a click copies it.
+        let mut style = TextStyle::default();
+        style.click = Some(TextClick::CopyToClipboard(encoded.clone()));
+        let _ = host.chat_line(
+            Text::literal("[Wynntils] Click to copy: ".to_owned() + &encoded).with_style(style),
+        );
+        summary
     }
 
     fn map_action(&mut self, host: &dyn ClientHost, action: MapAction) {
@@ -409,7 +520,14 @@ impl WynntilsMod {
 impl Hooks for WynntilsMod {
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
         let shared = &mut *self.shared();
-        sync::sync(host, &mut shared.state, shared.ticks);
+        let title = sync::sync(host, &mut shared.state, shared.ticks);
+        if title != shared.last_title {
+            if let Some([title, subtitle]) = &title {
+                shared.quest_compass.on_title(title, subtitle);
+            }
+            shared.last_title = title;
+        }
+        shared.update_compass(host);
         if shared.state.on_wynncraft() {
             shared.api_sync.ensure_loaded(host);
             shared.territory_sync.ensure_loaded(host);
@@ -426,12 +544,18 @@ impl Hooks for WynntilsMod {
             if shared.ticks.is_multiple_of(EMERALD_TICKS) {
                 shared.count_emeralds(host);
             }
+            if shared.lootrun.is_recording()
+                && let Some(position) = player_position(host)
+            {
+                shared.lootrun.sample_position(position);
+            }
             spell_cast::tick(host, &mut shared.spell_queue);
         } else if !shared.spell_queue.is_empty() {
             shared.spell_queue.clear();
         }
         shared.ticks = shared.ticks.wrapping_add(1);
         shared.open_pending_screen(host);
+        shared.update_map_tiles(host);
         for line in shared.notices.drain(..) {
             // Short lines, which are never refused.
             let _ = host.chat_line(Text::literal(format!("[Wynntils] {line}")));
@@ -444,7 +568,7 @@ impl Hooks for WynntilsMod {
         event: &mut ClientChatReceivedEvent<'_>,
     ) -> Flow {
         let plain = event.message.plain();
-        let mut shared = self.shared();
+        let shared = &mut *self.shared();
         if event.overlay {
             if shared.state.on_wynncraft() {
                 let styled = from_mod_text(event.message);
@@ -458,6 +582,11 @@ impl Hooks for WynntilsMod {
             shared.track_chat(&plain);
             let tab = shared.active_chat_tab;
             let result = chat_filter::process_styled(event.message, &mut shared.chat_filter, tab);
+            if !result.said && event.player_message.is_none() {
+                shared.quest_compass.on_chat(&plain);
+                let now_secs = result.message.timestamp_secs;
+                shared.tm_sales.on_chat(&plain, now_secs);
+            }
             match result.decision {
                 FilterDecision::Hide => return Flow::Cancel,
                 FilterDecision::Collapse { count } => {
@@ -465,12 +594,11 @@ impl Hooks for WynntilsMod {
                     *event.message = Text::literal(format!("{prefix}{plain} [x{count}]"));
                 }
                 FilterDecision::Allow => {
-                    if !result.shared_items.is_empty() {
-                        let summary = result.shared_items.join(" ");
-                        event
-                            .message
-                            .children
-                            .push(Text::literal(format!(" {summary}")));
+                    // Written on the next tick, so below the line.
+                    let db = Some(&shared.api_sync.db);
+                    for item in result.shared_items.iter().take(MAX_SHARED_ITEMS) {
+                        let summary = item_guide::format_shared_item(item, db);
+                        shared.notices.extend(summary);
                     }
                 }
             }
@@ -485,10 +613,14 @@ impl Hooks for WynntilsMod {
     ) {
         let notices = {
             let mut shared = self.shared();
-            [
-                shared.api_sync.handle_response(event),
-                shared.territory_sync.handle_response(event),
-            ]
+            if shared.map_tiles.on_http_response(event) {
+                return;
+            }
+            let items = shared.api_sync.handle_response(event);
+            if items.is_some() {
+                shared.refresh_item_guide(host, event.outcome);
+            }
+            [items, shared.territory_sync.handle_response(event)]
         };
         for msg in notices.into_iter().flatten() {
             let _ = host.chat_line(Text::literal(format!("[Wynntils] {msg}")));
@@ -569,6 +701,7 @@ impl Hooks for WynntilsMod {
             chest_dry_streak: total_chests.map(|_| trackers.chests.dry_streak()),
             total_chests,
             active_chat_tab: Some(chat_tab_label(shared.active_chat_tab)),
+            compass: shared.compass_line.as_deref(),
         };
         hud::draw_with_layout_extras(event.draw, &view, layout, &extras);
     }
@@ -642,11 +775,15 @@ impl Hooks for WynntilsMod {
                 shared.world_map.draw(
                     event.draw,
                     event.screen,
-                    player_position(host),
-                    host.local_rotation().map(|[yaw, _]| yaw),
+                    player_position(host).map(|at| (at, host.local_rotation().map(|[yaw, _]| yaw))),
                     &shared.active_waypoints,
                     &shared.territory_sync.index,
+                    &mut shared.map_tiles,
                 );
+            }
+            ActiveModScreen::ItemGuide => {
+                shared.last_viewport = event.draw.size();
+                shared.item_guide.draw(event.draw);
             }
         }
     }
@@ -672,6 +809,11 @@ impl Hooks for WynntilsMod {
                     shared.map_action(host, action);
                 }
                 return flow;
+            }
+            ActiveModScreen::ItemGuide => {
+                return shared
+                    .item_guide
+                    .mouse_pressed(mouse, event.button, viewport);
             }
             ActiveModScreen::None => {}
         }
@@ -709,7 +851,7 @@ impl Hooks for WynntilsMod {
                     .world_map
                     .mouse_dragged(mouse, event.button, viewport)
             }
-            ActiveModScreen::None => Flow::Continue,
+            ActiveModScreen::ItemGuide | ActiveModScreen::None => Flow::Continue,
         }
     }
 
@@ -722,6 +864,7 @@ impl Hooks for WynntilsMod {
         match shared.screen_of(host) {
             ActiveModScreen::HudEditor => shared.hud_editor.mouse_released(event.button),
             ActiveModScreen::WorldMap => shared.world_map.mouse_released(event.button),
+            ActiveModScreen::ItemGuide => Flow::Continue,
             ActiveModScreen::None => shared.search.mouse_released(event.button),
         }
     }
@@ -732,13 +875,15 @@ impl Hooks for WynntilsMod {
         event: &mut ScreenMouseScrolledPreEvent<'_>,
     ) -> Flow {
         let shared = &mut *self.shared();
-        if shared.screen_of(host) != ActiveModScreen::WorldMap {
-            return Flow::Continue;
+        let (mouse, viewport) = (event.screen.mouse, shared.last_viewport);
+        let notches = event.scroll[1];
+        match shared.screen_of(host) {
+            ActiveModScreen::WorldMap => shared.world_map.mouse_scrolled(mouse, notches, viewport),
+            ActiveModScreen::ItemGuide => {
+                shared.item_guide.mouse_scrolled(mouse, notches, viewport)
+            }
+            ActiveModScreen::HudEditor | ActiveModScreen::None => Flow::Continue,
         }
-        let viewport = shared.last_viewport;
-        shared
-            .world_map
-            .mouse_scrolled(event.screen.mouse, event.scroll[1], viewport)
     }
 
     fn screen_key_pressed_pre(
@@ -761,6 +906,9 @@ impl Hooks for WynntilsMod {
                     &shared.territory_sync.index,
                 );
             }
+            ActiveModScreen::ItemGuide => {
+                return shared.item_guide.key_pressed(event.key, event.modifiers);
+            }
             ActiveModScreen::None => {}
         }
         if shared.state.on_wynncraft() {
@@ -776,8 +924,10 @@ impl Hooks for WynntilsMod {
         event: &mut ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
         let mut shared = self.shared();
-        if shared.screen_of(host) == ActiveModScreen::WorldMap {
-            return shared.world_map.char_typed(event.c);
+        match shared.screen_of(host) {
+            ActiveModScreen::WorldMap => return shared.world_map.char_typed(event.c),
+            ActiveModScreen::ItemGuide => return shared.item_guide.char_typed(event.c),
+            ActiveModScreen::HudEditor | ActiveModScreen::None => {}
         }
         if shared.state.on_wynncraft() {
             return shared.search.char_typed(event.screen, event.c);
@@ -833,7 +983,7 @@ impl Hooks for WynntilsMod {
             world_render::draw_level(
                 event,
                 &shared.active_waypoints,
-                shared.lootrun_path.as_ref(),
+                shared.lootrun.active(),
                 shared.config.show_waypoints_3d,
             );
         }
@@ -1018,6 +1168,19 @@ impl Hooks for WynntilsMod {
                 }
             }
             WynnCommand::TradeMarket => self.shared().trade_market.format_summary_lines(),
+            WynnCommand::TradeSales => self.shared().tm_sales.format_summary(),
+            WynnCommand::Lootrun(Ok(command)) => {
+                let position = Some(invocation.position);
+                self.shared().lootrun.run(command, position)
+            }
+            WynnCommand::Lootrun(Err(error)) => vec![error],
+            WynnCommand::Guide => self.shared().open_item_guide(),
+            WynnCommand::Share => self.shared().share_held_item(host),
+            WynnCommand::Quests => {
+                let shared = self.shared();
+                shared.quest_compass.format_quests(&shared.state)
+            }
+            WynnCommand::Discoveries => self.shared().quest_compass.format_discoveries(),
             other => {
                 let mut shared = self.shared();
                 let should_save = matches!(other, WynnCommand::ToggleHud);

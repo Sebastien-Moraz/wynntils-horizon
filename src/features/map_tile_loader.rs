@@ -12,9 +12,6 @@
 //! `client_http_response`, and [`MapTileLoader::free_all`] for when the map closes. Files are read
 //! and images decoded on a thread of their own.
 
-// Nothing calls it until the world map screen does; remove this then.
-#![allow(dead_code)]
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};

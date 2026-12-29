@@ -4,9 +4,6 @@
 //! guide reads the database's JSON itself. Level, attack speed and base stats show when that JSON
 //! has them.
 
-// Not called until `lib.rs` wires the screen and the chat hooks.
-#![allow(dead_code)]
-
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::HashSet;

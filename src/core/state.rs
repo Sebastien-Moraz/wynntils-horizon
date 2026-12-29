@@ -197,6 +197,11 @@ impl WynnState {
         self.session.character.as_ref().and_then(|c| c.class)
     }
 
+    /// The quest the sidebar shows as tracked, whether or not the HUD is on.
+    pub fn tracked_quest(&self) -> Option<&quests::TrackedQuest> {
+        self.session.tracked.as_ref()
+    }
+
     pub fn update_trackers(&mut self, lootrun: Option<LootrunState>, raid: Option<RaidState>) {
         if !self.on_wynncraft() {
             return;

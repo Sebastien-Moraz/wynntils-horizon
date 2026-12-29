@@ -14,6 +14,7 @@ use crate::core::profiles::ProfileStore;
 use crate::core::state::WynnState;
 use crate::core::territories::TerritoryIndex;
 use crate::core::text_strip;
+use crate::features::lootrun_manager::{self, LootrunSubcommand};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WynnCommand {
@@ -44,6 +45,13 @@ pub enum WynnCommand {
     Territory,
     TerritoryRefresh,
     TradeMarket,
+    TradeSales,
+    /// The subcommand, or what is wrong with it.
+    Lootrun(Result<LootrunSubcommand, String>),
+    Guide,
+    Share,
+    Quests,
+    Discoveries,
 }
 
 const LITERAL_USAGES: &[&str] = &[
@@ -77,6 +85,22 @@ const LITERAL_USAGES: &[&str] = &[
     "wynn territory",
     "wynn territory refresh",
     "wynn tm",
+    "wynn tm sales",
+    "wynn lootrun",
+    "wynn lootrun status",
+    "wynn lootrun start <name:text>",
+    "wynn lootrun stop",
+    "wynn lootrun save",
+    "wynn lootrun save <name:text>",
+    "wynn lootrun load <name:text>",
+    "wynn lootrun list",
+    "wynn lootrun clear",
+    "wynn lootrun chest <tier_and_note:text>",
+    "wynn lootrun delete <name:text>",
+    "wynn guide",
+    "wynn share",
+    "wynn quests",
+    "wynn discoveries",
 ];
 
 pub fn register(commands: &mut Vec<Command>) {
@@ -130,6 +154,16 @@ impl WynnCommand {
             ["wynn", "territory"] => Some(Self::Territory),
             ["wynn", "territory", "refresh"] => Some(Self::TerritoryRefresh),
             ["wynn", "tm"] => Some(Self::TradeMarket),
+            ["wynn", "tm", "sales"] => Some(Self::TradeSales),
+            ["wynn", "lootrun", rest @ ..] => {
+                let typed = arg.unwrap_or_default().split_whitespace();
+                let args: Vec<&str> = rest.iter().copied().chain(typed).collect();
+                Some(Self::Lootrun(lootrun_manager::parse_subcommand(&args)))
+            }
+            ["wynn", "guide"] => Some(Self::Guide),
+            ["wynn", "share"] => Some(Self::Share),
+            ["wynn", "quests"] => Some(Self::Quests),
+            ["wynn", "discoveries"] => Some(Self::Discoveries),
             _ => None,
         }
     }
@@ -377,6 +411,11 @@ mod tests {
             ("wynn territory", WynnCommand::Territory),
             ("wynn territory refresh", WynnCommand::TerritoryRefresh),
             ("wynn tm", WynnCommand::TradeMarket),
+            ("wynn tm sales", WynnCommand::TradeSales),
+            ("wynn guide", WynnCommand::Guide),
+            ("wynn share", WynnCommand::Share),
+            ("wynn quests", WynnCommand::Quests),
+            ("wynn discoveries", WynnCommand::Discoveries),
         ] {
             assert_eq!(parse(line, None), Some(command), "{line}");
         }
@@ -395,6 +434,41 @@ mod tests {
         for line in ["wynn tab", "wynn profile", "wynn profile save"] {
             assert_eq!(parse(line, None), None, "{line}");
         }
+    }
+
+    #[test]
+    fn lootrun_paths() {
+        use LootrunSubcommand as Sub;
+
+        for (line, arg, expected) in [
+            ("wynn lootrun", None, Sub::Status),
+            ("wynn lootrun status", None, Sub::Status),
+            (
+                "wynn lootrun start",
+                Some("my run"),
+                Sub::Start("my_run".into()),
+            ),
+            ("wynn lootrun stop", None, Sub::Stop),
+            ("wynn lootrun save", None, Sub::Save(None)),
+            ("wynn lootrun save", Some("a"), Sub::Save(Some("a".into()))),
+            ("wynn lootrun load", Some("a"), Sub::Load("a".into())),
+            ("wynn lootrun list", None, Sub::List),
+            ("wynn lootrun clear", None, Sub::Clear),
+            (
+                "wynn lootrun chest",
+                Some("3 behind the tree"),
+                Sub::Chest {
+                    tier: 3,
+                    note: Some("behind the tree".into()),
+                },
+            ),
+            ("wynn lootrun delete", Some("a"), Sub::Delete("a".into())),
+        ] {
+            let command = WynnCommand::from_parts(&literals(line), arg);
+            assert_eq!(command, Some(WynnCommand::Lootrun(Ok(expected))), "{line}");
+        }
+        let refused = WynnCommand::from_parts(&literals("wynn lootrun chest"), Some("9"));
+        assert!(matches!(refused, Some(WynnCommand::Lootrun(Err(_)))));
     }
 
     #[test]

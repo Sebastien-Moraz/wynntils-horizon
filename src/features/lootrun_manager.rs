@@ -1,8 +1,5 @@
 //! Records a lootrun as the player walks it, keeps runs on disk and reads their subcommands.
 
-// Nothing calls this module until `lib.rs` and `commands.rs` are wired to it.
-#![allow(dead_code)]
-
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -123,11 +120,11 @@ pub fn parse_subcommand(args: &[&str]) -> Result<LootrunSubcommand, String> {
 /// The lootrun being shown or recorded.
 #[derive(Debug)]
 pub struct LootrunManager {
-    pub active: Option<LootrunPath>,
-    pub recording: bool,
+    active: Option<LootrunPath>,
+    recording: bool,
     /// How far the player moves before another point is recorded, in blocks.
-    pub min_sample_dist: f64,
-    pub last_recorded: Option<[f64; 3]>,
+    min_sample_dist: f64,
+    last_recorded: Option<[f64; 3]>,
 }
 
 impl Default for LootrunManager {
@@ -142,6 +139,15 @@ impl Default for LootrunManager {
 }
 
 impl LootrunManager {
+    /// The run to show, if any.
+    pub fn active(&self) -> Option<&LootrunPath> {
+        self.active.as_ref()
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording
+    }
+
     /// Records a new, empty run, replacing the active one.
     pub fn start_recording(&mut self, name: String) {
         self.active = Some(LootrunPath {
@@ -213,10 +219,6 @@ impl LootrunManager {
     }
 
     /// Saves the active run under its name and returns the file.
-    pub fn save_active(&self) -> Result<PathBuf, String> {
-        self.save_active_in(&lootrun_dir())
-    }
-
     pub fn save_active_in(&self, dir: &Path) -> Result<PathBuf, String> {
         let path = self.active.as_ref().ok_or("no active lootrun to save")?;
         let (file, _) = file_in(dir, &path.name)?;
@@ -227,10 +229,6 @@ impl LootrunManager {
     }
 
     /// Makes a saved run the active one, ending any recording. Returns its name.
-    pub fn load(&mut self, name: &str) -> Result<String, String> {
-        self.load_in(&lootrun_dir(), name)
-    }
-
     pub fn load_in(&mut self, dir: &Path, name: &str) -> Result<String, String> {
         let (file, stem) = file_in(dir, name)?;
         let text = std::fs::read_to_string(&file)
@@ -242,10 +240,6 @@ impl LootrunManager {
     }
 
     /// The names of the saved runs, sorted.
-    pub fn list_saved(&self) -> Vec<String> {
-        self.list_saved_in(&lootrun_dir())
-    }
-
     pub fn list_saved_in(&self, dir: &Path) -> Vec<String> {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return Vec::new();
@@ -265,10 +259,6 @@ impl LootrunManager {
     }
 
     /// Deletes a saved run. `false` if there was none.
-    pub fn delete_saved(&self, name: &str) -> Result<bool, String> {
-        self.delete_saved_in(&lootrun_dir(), name)
-    }
-
     pub fn delete_saved_in(&self, dir: &Path, name: &str) -> Result<bool, String> {
         let (file, stem) = file_in(dir, name)?;
         match std::fs::remove_file(file) {
