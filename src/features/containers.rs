@@ -1,15 +1,18 @@
 //! Container screens: rarity colours, badges, locks, and the search bar with its results.
 
+use std::collections::HashMap;
+
 use mod_api::{
     ClientHost, DrawContext, Flow, ItemIconDrawEvent, KeyMappingPreEvent, ScreenView, Text,
 };
 
 use crate::core::config::Config;
 use crate::core::containers::ContainerKind;
-use crate::core::item_cache::ItemCache;
+use crate::core::item_cache::{ItemCache, fingerprint};
 use crate::core::items::{ItemKind, WynnItem};
-use crate::core::search::SearchBox;
+use crate::core::search::{ItemFilterQuery, SearchBox};
 use crate::core::styled_text::StyledText;
+use crate::core::trade_market::{TradeListing, TradeStatus};
 use crate::features::styled_text::from_mod_text;
 
 /// A slot's icon is this many GUI pixels square.
@@ -18,6 +21,9 @@ const BADGE_SCALE: f32 = 0.75;
 const LOCK_SIZE: f32 = 4.0;
 
 const BADGE_TEXT: u32 = 0xFFFF_FFFF;
+const SOLD_TEXT: u32 = 0xFF55_FF55;
+const EXPIRED_TEXT: u32 = 0xFFFF_5555;
+const FULFILLED_TEXT: u32 = 0xFF55_FFFF;
 const LOCK: u32 = 0xEEFF_D700;
 const MATCH_BORDER: u32 = 0xCCFF_FF00;
 const MISMATCH_DIM: u32 = 0x9900_0000;
@@ -34,11 +40,16 @@ const LINE_HEIGHT: f32 = 9.0;
 const BAR_BACKGROUND: u32 = 0xD010_1010;
 const BAR_BORDER: u32 = 0xFF55_5555;
 const BAR_BORDER_FOCUSED: u32 = 0xFFFF_D700;
+/// While a part of the query makes no sense, focused or not.
+const BAR_BORDER_ERROR: u32 = 0xFFFF_5555;
 const BAR_TEXT: u32 = 0xFFFF_FFFF;
 const BAR_PLACEHOLDER: u32 = 0xFF80_8080;
 const BAR_SELECTION: u32 = 0xFF33_55AA;
 const PLACEHOLDER: &str = "Search... (Ctrl+F)";
 const CLEAR: &str = "×";
+
+/// Listings remembered at once: far more than a page of the market has.
+const MAX_LISTINGS: usize = 512;
 
 const LEFT_BUTTON: i32 = 0;
 /// GLFW's modifier bits.
@@ -58,12 +69,52 @@ pub struct ContainerSearch {
     pressed: Vec<i32>,
     /// What to draw over the icons of the frame's slots, once they are all drawn.
     marks: Vec<SlotMarks>,
+    query: TypedQuery,
+    listings: ListingStatuses,
+}
+
+/// The search bar's text as a typed query, parsed again only once the text changes.
+#[derive(Default)]
+struct TypedQuery {
+    text: String,
+    query: ItemFilterQuery,
+}
+
+impl TypedQuery {
+    fn of(&mut self, text: &str) -> &ItemFilterQuery {
+        if self.text != text {
+            text.clone_into(&mut self.text);
+            self.query = ItemFilterQuery::parse(text);
+        }
+        &self.query
+    }
+}
+
+/// The statuses of the open market page's listings by their texts, as reading one cleans all of
+/// its lore and the same slots are drawn every frame.
+#[derive(Default)]
+struct ListingStatuses(HashMap<u64, Option<TradeStatus>>);
+
+impl ListingStatuses {
+    /// `None` for what isn't a listing.
+    fn get_or_parse(&mut self, name: &str, lore: &[String]) -> Option<TradeStatus> {
+        // The time a listing has left is in its lore, so its key can change while it's shown.
+        if self.0.len() >= MAX_LISTINGS {
+            self.0.clear();
+        }
+        *self
+            .0
+            .entry(fingerprint("", name, lore))
+            .or_insert_with(|| TradeListing::parse(name, lore).map(|listing| listing.status))
+    }
 }
 
 /// What goes over the icon of the slot at `at`.
 struct SlotMarks {
     at: [f32; 2],
     badge: Option<Badge>,
+    /// Of a listing of the trade market.
+    status: Option<TradeStatus>,
     locked: bool,
     /// Whether the search finds the item; `None` without a search.
     found: Option<bool>,
@@ -95,8 +146,23 @@ impl ContainerSearch {
             .supports_search()
             .then(|| bar_rect(screen.rect, draw.size()));
         if let Some(bar) = self.bar {
-            draw_bar(draw, bar, &self.input);
+            let invalid = !self.query.of(self.input.text()).errors().is_empty();
+            draw_bar(draw, bar, &self.input, invalid);
         }
+    }
+
+    /// Whether the search finds an item, read as `item` if it is one of Wynncraft's; `None`
+    /// without a search.
+    fn finds(&mut self, name: &str, item: Option<&WynnItem>) -> Option<bool> {
+        let query = self.query.of(self.input.text());
+        if query.is_empty() {
+            return None;
+        }
+        Some(match item {
+            Some(item) => query.matches_item(item, item.estimated_roll()),
+            // Keys, scrolls and the like have nothing to filter by, but can be found by name.
+            None => self.input.query().matches::<&str>(name, &[]),
+        })
     }
 
     /// The query stays, for the next page of a bank opens another screen.
@@ -212,26 +278,37 @@ pub fn draw_slot(
         return;
     }
     let in_container = search.kind.has_slots() && event.slot >= 0;
-    let searched = in_container && search.kind.supports_search();
-    let query = Some(search.input.query()).filter(|query| searched && !query.is_empty());
+    let searching = in_container
+        && search.kind.supports_search()
+        && !search.query.of(search.input.text()).is_empty();
+    let in_market = in_container && search.kind == ContainerKind::TradeMarket;
     let mut marks = SlotMarks {
         at: event.at,
         badge: None,
+        status: None,
         locked: is_locked(config, event.slot),
         found: None,
     };
     // Reading the item copies its texts, and this runs for every slot of every frame.
-    if config.rarity_highlights || query.is_some() {
+    if config.rarity_highlights || searching || in_market {
         let name = event.stack.display_name_plain(host).unwrap_or_default();
         let lore = event.stack.lore(host);
         let lore: Vec<String> = lore.iter().map(|line| line.plain()).collect();
-        if config.rarity_highlights
-            && let Some(item) = items.get_or_parse(&event.stack.item().id(host), &name, &lore)
-        {
-            draw_rarity(event.draw, event.at, item);
-            marks.badge = badge(&item.kind);
+        if config.rarity_highlights || searching {
+            let item = items.get_or_parse(&event.stack.item().id(host), &name, &lore);
+            if config.rarity_highlights
+                && let Some(item) = item
+            {
+                draw_rarity(event.draw, event.at, item);
+                marks.badge = badge(&item.kind);
+            }
+            if searching {
+                marks.found = search.finds(&name, item);
+            }
         }
-        marks.found = query.map(|query| query.matches(&name, &lore));
+        if in_market {
+            marks.status = search.listings.get_or_parse(&name, &lore);
+        }
     }
     if in_container {
         search.marks.push(marks);
@@ -283,27 +360,50 @@ fn badge(kind: &ItemKind) -> Option<Badge> {
     }
 }
 
+/// The letter and colour of a listing that is over; active ones have none.
+fn status_badge(status: TradeStatus) -> Option<(&'static str, u32)> {
+    match status {
+        TradeStatus::Active => None,
+        TradeStatus::Sold => Some(("S", SOLD_TEXT)),
+        TradeStatus::Expired => Some(("E", EXPIRED_TEXT)),
+        TradeStatus::Fulfilled => Some(("F", FULFILLED_TEXT)),
+    }
+}
+
 fn draw_marks(draw: &mut dyn DrawContext, marks: &SlotMarks) {
     let [x, y] = marks.at;
     // First, for the dim not to cover the rest.
     if let Some(found) = marks.found {
         draw_search(draw, marks.at, found);
     }
+    let left = [x + 1.0, y + 1.0];
+    let right = |draw: &dyn DrawContext, text: &str| {
+        let width = draw.text_width(text) * BADGE_SCALE;
+        [x + SLOT - 1.0 - width, y + 1.0]
+    };
     match marks.badge {
         Some(Badge::Unidentified) => {
-            let width = draw.text_width("?") * BADGE_SCALE;
-            draw_badge(draw, "?", [x + SLOT - 1.0 - width, y + 1.0]);
+            let at = right(draw, "?");
+            draw_badge(draw, "?", at, BADGE_TEXT);
         }
-        Some(Badge::Tier(tier)) => draw_badge(draw, &tier.to_string(), [x + 1.0, y + 1.0]),
+        Some(Badge::Tier(tier)) => draw_badge(draw, &tier.to_string(), left, BADGE_TEXT),
         None => {}
+    }
+    if let Some((letter, color)) = marks.status.and_then(status_badge) {
+        // In the top corner that the item's own badge leaves free.
+        let at = match marks.badge {
+            Some(Badge::Tier(_)) => right(draw, letter),
+            _ => left,
+        };
+        draw_badge(draw, letter, at, color);
     }
     if marks.locked {
         draw_lock(draw, marks.at);
     }
 }
 
-fn draw_badge(draw: &mut dyn DrawContext, text: &str, at: [f32; 2]) {
-    draw.text_scaled(text, at, BADGE_TEXT, true, BADGE_SCALE);
+fn draw_badge(draw: &mut dyn DrawContext, text: &str, at: [f32; 2], color: u32) {
+    draw.text_scaled(text, at, color, true, BADGE_SCALE);
 }
 
 fn draw_lock(draw: &mut dyn DrawContext, [x, y]: [f32; 2]) {
@@ -346,10 +446,12 @@ fn contains([x, y, w, h]: [f32; 4], at: [f32; 2]) -> bool {
     (x..x + w).contains(&at[0]) && (y..y + h).contains(&at[1])
 }
 
-fn draw_bar(draw: &mut dyn DrawContext, bar: [f32; 4], input: &SearchBox) {
+fn draw_bar(draw: &mut dyn DrawContext, bar: [f32; 4], input: &SearchBox, invalid: bool) {
     let focused = input.is_focused();
     draw.fill(bar, BAR_BACKGROUND);
-    let border = if focused {
+    let border = if invalid {
+        BAR_BORDER_ERROR
+    } else if focused {
         BAR_BORDER_FOCUSED
     } else {
         BAR_BORDER
@@ -444,6 +546,7 @@ mod tests {
         let marks = SlotMarks {
             at: AT,
             badge: badge(&item.kind),
+            status: None,
             locked: false,
             found: None,
         };
@@ -516,6 +619,7 @@ mod tests {
         search.marks.push(SlotMarks {
             at: AT,
             badge: Some(Badge::Tier(3)),
+            status: None,
             locked: true,
             found: Some(false),
         });
@@ -713,7 +817,7 @@ mod tests {
                 input.focus();
             }
             let mut recorder = Recorder::default();
-            draw_bar(&mut recorder, BAR, &input);
+            draw_bar(&mut recorder, BAR, &input, false);
             for ([x, y, w, h], _) in &recorder.fills {
                 assert!(*x >= BAR[0] && x + w <= BAR[0] + BAR[2]);
                 assert!(*y >= BAR[1] && y + h <= BAR[1] + BAR[3]);
@@ -729,5 +833,130 @@ mod tests {
         let long = "abcdefghijklmnopqrstuvwxyz";
         assert_eq!(show(long, false), [CLEAR, "abcdefghijklmnopq"]);
         assert_eq!(show(long, true), [CLEAR, "jklmnopqrstuvwxyz"]);
+    }
+
+    #[test]
+    fn typed_filters_find_parsed_items() {
+        let lore = ["§a+195% §7Walk Speed", "§5Mythic Wand"];
+        let warp = items::parse("§5Warp", &lore).unwrap();
+        let mut search = open_bar("");
+        let mut finds = |text: &str, name: &str, item: Option<&WynnItem>| {
+            search.input.set_text(text);
+            search.finds(name, item)
+        };
+        for (text, found) in [
+            ("", None),
+            ("sort:level", None),
+            ("walkSpeed:oops", None),
+            ("warp", Some(true)),
+            ("rarity:mythic ws:>=195", Some(true)),
+            ("ws:>195", Some(false)),
+            ("@legendary", Some(false)),
+            ("!@legendary", Some(true)),
+            ("type:weapon warp", Some(true)),
+            // The valid part still filters.
+            ("@legendary ws:oops", Some(false)),
+            // Nothing tells this item's roll.
+            ("overall:>0", Some(false)),
+        ] {
+            assert_eq!(finds(text, "§5Warp", Some(&warp)), found, "{text}");
+        }
+        // What isn't parsed is still found by its name, but passes no filter.
+        assert_eq!(finds("scroll", "§bDetlas Scroll", None), Some(true));
+        assert_eq!(finds("warp", "§bDetlas Scroll", None), Some(false));
+        assert_eq!(finds("ws:>1", "§bDetlas Scroll", None), Some(false));
+    }
+
+    #[test]
+    fn overall_filters_use_the_estimated_roll() {
+        let lore = ["§a+195% §7Walk Speed", "§5Mythic Wand"];
+        let mut warp = items::parse("§5Warp", &lore).unwrap();
+        warp.stats[0].gauge = Some(items::RollGauge {
+            stage: items::RollGauge::STAGES / 2,
+            perfect: false,
+        });
+        let mut search = open_bar("overall:50%");
+        assert_eq!(search.finds("§5Warp", Some(&warp)), Some(true));
+        search.input.set_text("overall:>50");
+        assert_eq!(search.finds("§5Warp", Some(&warp)), Some(false));
+    }
+
+    #[test]
+    fn border_shows_errors_until_they_are_fixed() {
+        let mut search = open_bar("");
+        let mut border = |text: &str, focused: bool| {
+            search.input.set_text(text);
+            if focused {
+                search.input.focus();
+            } else {
+                search.input.unfocus();
+            }
+            let invalid = !search.query.of(search.input.text()).errors().is_empty();
+            let mut recorder = Recorder::default();
+            draw_bar(&mut recorder, BAR, &search.input, invalid);
+            // After the background.
+            let sides: Vec<u32> = recorder.fills[1..5].iter().map(|&(_, c)| c).collect();
+            assert!(sides.iter().all(|&color| color == sides[0]));
+            sides[0]
+        };
+        assert_eq!(border("level:abc", true), BAR_BORDER_ERROR);
+        assert_eq!(border("level:abc", false), BAR_BORDER_ERROR);
+        assert_eq!(border("level:100", true), BAR_BORDER_FOCUSED);
+        assert_eq!(border("level:100", false), BAR_BORDER);
+        assert_eq!(border("warp sort:", false), BAR_BORDER);
+        assert_eq!(border("", false), BAR_BORDER);
+    }
+
+    #[test]
+    fn finished_listings_have_a_status_badge() {
+        let mut listings = ListingStatuses::default();
+        let mut shown = |lore: &[&str], badge: Option<Badge>| {
+            let lore: Vec<String> = lore.iter().map(|&line| line.to_owned()).collect();
+            let status = listings.get_or_parse("Selling 1x Warp", &lore);
+            // Remembered.
+            assert_eq!(listings.get_or_parse("Selling 1x Warp", &lore), status);
+            let marks = SlotMarks {
+                at: AT,
+                badge,
+                status,
+                locked: false,
+                found: None,
+            };
+            let mut recorder = Recorder::default();
+            draw_marks(&mut recorder, &marks);
+            recorder.texts
+        };
+        let left = [11.0, 21.0];
+        let right = [20.5, 21.0];
+        for (line, letter) in [("Sold", "S"), ("Status: Expired", "E"), ("Fulfilled", "F")] {
+            assert_eq!(
+                shown(&["Price: 5le", line], None),
+                [(letter.to_owned(), left)]
+            );
+        }
+        assert!(shown(&["Price: 5le"], None).is_empty());
+        // Without a price, it isn't a listing.
+        assert!(shown(&["Sold"], None).is_empty());
+        // The item's own badge keeps its corner.
+        assert_eq!(
+            shown(&["Price: 5le", "Sold"], Some(Badge::Tier(6))),
+            [("6".to_owned(), left), ("S".to_owned(), right)]
+        );
+        assert_eq!(
+            shown(&["Price: 5le", "Sold"], Some(Badge::Unidentified)),
+            [("?".to_owned(), right), ("S".to_owned(), left)]
+        );
+        assert_eq!(listings.0.len(), 5);
+    }
+
+    #[test]
+    fn remembered_listings_are_bounded() {
+        let mut listings = ListingStatuses::default();
+        for price in 1..=MAX_LISTINGS + 1 {
+            let lore = [format!("Price: {price}e"), "Sold".to_owned()];
+            let status = listings.get_or_parse("Warp", &lore);
+            assert_eq!(status, Some(TradeStatus::Sold));
+            assert!(listings.0.len() <= MAX_LISTINGS);
+        }
     }
 }
