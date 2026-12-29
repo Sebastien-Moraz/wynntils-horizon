@@ -1,6 +1,7 @@
 //! Thin adapters between `core` and `mod_api`.
 
 pub mod api_sync;
+pub mod chat_extras;
 pub mod chat_filter;
 pub mod combat_qol;
 pub mod commands;
