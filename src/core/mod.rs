@@ -15,6 +15,7 @@ pub mod lootrun;
 pub mod map_tiles;
 pub mod overlay_layout;
 pub mod profiles;
+pub mod quests;
 pub mod rolls;
 pub mod search;
 pub mod sidebar;
