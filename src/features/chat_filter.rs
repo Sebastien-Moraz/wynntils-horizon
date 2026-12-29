@@ -30,6 +30,7 @@ pub struct StyledChatResult {
 }
 
 /// Classifies a chat line received now, and decides whether to show it.
+#[allow(dead_code)]
 pub fn process(raw: &str, filter: &mut ChatFilter) -> (ChatMessage, FilterDecision) {
     let msg = ChatMessage::new(raw, now_secs());
     let decision = filter.check(&msg);
@@ -38,7 +39,6 @@ pub fn process(raw: &str, filter: &mut ChatFilter) -> (ChatMessage, FilterDecisi
 
 /// Like [`process`], but reads the channel from the line's colours, fonts and glyphs, and shows
 /// only what `tab` does. Lines of other tabs are still remembered for collapsing repeats.
-#[cfg_attr(not(test), expect(dead_code, reason = "not wired into the hooks yet"))]
 pub fn process_styled(text: &Text, filter: &mut ChatFilter, tab: ChatTab) -> StyledChatResult {
     let styled = from_mod_text(text);
     let recipient = classify_styled(&styled);

@@ -355,6 +355,7 @@ mod tests {
             spell: Some("R-L-?".into()),
             badge: Some("WC12 | A quest with quite a long name".into()),
             tracker: Some(tracker.into()),
+            ..HudView::default()
         }
     }
 

@@ -19,7 +19,7 @@ use mod_api::{
     ScreenRenderForegroundEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, Text,
 };
 
-use crate::core::chat::{ChatFilter, FilterDecision};
+use crate::core::chat::{ChatFilter, ChatTab, FilterDecision};
 use crate::core::config::Config;
 use crate::core::item_cache::ItemCache;
 use crate::core::lootrun::LootrunPath;
@@ -29,6 +29,7 @@ use crate::core::waypoints::{Waypoint, WaypointKind, WaypointStore};
 use crate::features::api_sync::ApiSync;
 use crate::features::commands::{self, WynnCommand};
 use crate::features::containers::ContainerSearch;
+use crate::features::styled_text::from_mod_text;
 use crate::features::{
     chat_filter, config_store, containers, dump, hud, spell_cast, sync, tooltips, world_render,
 };
@@ -131,20 +132,30 @@ impl Hooks for WynntilsMod {
         let mut shared = self.shared();
         if event.overlay {
             if shared.state.on_wynncraft() {
-                shared.state.update_action_bar(Some(&plain));
+                let styled = from_mod_text(event.message);
+                shared.state.update_action_bar_styled(Some(&styled));
             }
             shared.last_overlay_chat = Some(plain);
             return Flow::Continue;
         }
         if shared.state.on_wynncraft() {
-            let (msg, decision) = chat_filter::process(&plain, &mut shared.chat_filter);
-            match decision {
+            let result =
+                chat_filter::process_styled(event.message, &mut shared.chat_filter, ChatTab::All);
+            match result.decision {
                 FilterDecision::Hide => return Flow::Cancel,
                 FilterDecision::Collapse { count } => {
-                    let prefix = chat_filter::timestamp_prefix(msg.timestamp_secs);
+                    let prefix = chat_filter::timestamp_prefix(result.message.timestamp_secs);
                     *event.message = Text::literal(format!("{prefix}{plain} [x{count}]"));
                 }
-                FilterDecision::Allow => {}
+                FilterDecision::Allow => {
+                    if !result.shared_items.is_empty() {
+                        let summary = result.shared_items.join(" ");
+                        event
+                            .message
+                            .children
+                            .push(Text::literal(format!(" {summary}")));
+                    }
+                }
             }
         }
         Flow::Continue
