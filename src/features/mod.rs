@@ -14,5 +14,6 @@ pub mod styled_text;
 pub mod sync;
 pub mod territory_sync;
 pub mod tooltips;
+pub mod trade_market_ui;
 pub mod world_map_screen;
 pub mod world_render;
