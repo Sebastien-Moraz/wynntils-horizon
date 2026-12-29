@@ -11,6 +11,7 @@ pub mod live_trackers;
 pub mod lootrun_manager;
 pub mod map_tile_loader;
 pub mod overlay_editor;
+pub mod quest_compass;
 pub mod spell_cast;
 pub mod styled_text;
 pub mod sync;
