@@ -1,9 +1,11 @@
-//! Adds roll ranges, percentages and weighted scores to the tooltips of identified items.
+//! Adds roll ranges, percentages and weighted scores to the tooltips of identified items, and,
+//! while Shift is held, how they compare with what is equipped.
 
 use mod_api::text::TextStyle;
-use mod_api::{ClientHost, ItemTooltipEvent, Text};
+use mod_api::{ClientHost, EquipmentSlot, ItemTooltipEvent, Text};
 
 use crate::core::item_cache::ItemCache;
+use crate::core::item_compare::{EquipSlot, Trend, compare_items, format_diff_lines};
 use crate::core::item_weights::{WeightDatabase, weighted_score};
 use crate::core::items::{IdentifiedStat, StatUnit, WynnItem};
 use crate::core::rolls::{
@@ -13,9 +15,26 @@ use crate::core::styled_text::StyledText;
 use crate::core::text_strip::clean;
 use crate::features::styled_text::from_mod_text;
 
+/// The most stat changes a comparison lists.
+const MAX_COMPARED_STATS: usize = 12;
+
+/// What an item is read from.
+struct ItemSource {
+    id: String,
+    name: Text,
+    lore: Vec<Text>,
+}
+
+impl ItemSource {
+    fn parse<'a>(&self, items: &'a mut ItemCache) -> Option<&'a WynnItem> {
+        let lore: Vec<StyledText> = self.lore.iter().map(from_mod_text).collect();
+        items.get_or_parse_styled(&self.id, &from_mod_text(&self.name), &lore)
+    }
+}
+
 /// Appends each stat's range and roll to its line, the overall roll to the item's name, and the
 /// weighted scores at the end. An item that `db` doesn't have only gets the roll that the server's
-/// own gauges show.
+/// own gauges show. While Shift is held, the changes from the equipped item follow.
 pub fn enrich(
     host: &dyn ClientHost,
     event: &mut ItemTooltipEvent<'_>,
@@ -26,22 +45,145 @@ pub fn enrich(
     let Some(name) = event.stack.display_name(host) else {
         return;
     };
-    let lore = event.stack.lore(host);
-    let id = event.stack.item().id(host);
-    enrich_item(event.lines, &id, &name, &lore, db, items);
+    let hovered = ItemSource {
+        id: event.stack.item().id(host),
+        name,
+        lore: event.stack.lore(host),
+    };
+    enrich_item(event.lines, &hovered, db, items);
+
+    if !is_shift_down(host) {
+        return;
+    }
+    let Some(item) = hovered.parse(items) else {
+        return;
+    };
+    let Some(slot) = slot_of(&hovered.id, item) else {
+        return;
+    };
+    let Some(worn) = equipment_slot(slot).and_then(|slot| host.local_equipment(slot)) else {
+        return;
+    };
+    let Some(name) = worn.display_name(host) else {
+        return;
+    };
+    let equipped = ItemSource {
+        id: worn.item().id(host),
+        name,
+        lore: worn.lore(host),
+    };
+    compare_with_equipped(event.lines, &hovered, &equipped, db, items);
+}
+
+fn is_shift_down(host: &dyn ClientHost) -> bool {
+    ["key.keyboard.left.shift", "key.keyboard.right.shift"]
+        .into_iter()
+        .any(|key| host.is_key_down(key))
 }
 
 fn enrich_item(
     lines: &mut Vec<(Text, u32)>,
-    id: &str,
-    name: &Text,
-    lore: &[Text],
+    source: &ItemSource,
     db: &ItemDatabase,
     items: &mut ItemCache,
 ) {
-    let styled_lore: Vec<StyledText> = lore.iter().map(from_mod_text).collect();
-    if let Some(item) = items.get_or_parse_styled(id, &from_mod_text(name), &styled_lore) {
-        enrich_lines(lines, item, lore, db);
+    if let Some(item) = source.parse(items) {
+        enrich_lines(lines, item, &source.lore, db);
+    }
+}
+
+/// The slot of a weapon or armor piece. Armor whose name doesn't say is placed by the vanilla
+/// item it is shown as.
+fn slot_of(id: &str, item: &WynnItem) -> Option<EquipSlot> {
+    EquipSlot::infer(item).or_else(|| {
+        Some(match id.rsplit('_').next()? {
+            "helmet" => EquipSlot::Helmet,
+            "chestplate" => EquipSlot::Chestplate,
+            "leggings" => EquipSlot::Leggings,
+            "boots" => EquipSlot::Boots,
+            _ => return None,
+        })
+    })
+}
+
+/// `None` for accessories, which aren't in any of the game's equipment slots.
+fn equipment_slot(slot: EquipSlot) -> Option<EquipmentSlot> {
+    match slot {
+        EquipSlot::Weapon => Some(EquipmentSlot::MainHand),
+        EquipSlot::Helmet => Some(EquipmentSlot::Head),
+        EquipSlot::Chestplate => Some(EquipmentSlot::Chest),
+        EquipSlot::Leggings => Some(EquipmentSlot::Legs),
+        EquipSlot::Boots => Some(EquipmentSlot::Feet),
+        EquipSlot::Ring | EquipSlot::Bracelet | EquipSlot::Necklace => None,
+    }
+}
+
+/// Appends the comparison of `hovered` with `equipped`, which is in the slot `hovered` goes in,
+/// unless they are the same item or either one isn't an identified Wynncraft item.
+fn compare_with_equipped(
+    lines: &mut Vec<(Text, u32)>,
+    hovered: &ItemSource,
+    equipped: &ItemSource,
+    db: &ItemDatabase,
+    items: &mut ItemCache,
+) {
+    if hovered.name == equipped.name && hovered.lore == equipped.lore {
+        return;
+    }
+    // Cloned, as reading the other one needs the cache again.
+    let Some(candidate) = hovered.parse(items).cloned() else {
+        return;
+    };
+    let Some(worn) = equipped.parse(items) else {
+        return;
+    };
+    // The main hand may hold something else than a weapon.
+    if slot_of(&hovered.id, &candidate) == Some(EquipSlot::Weapon)
+        && slot_of(&equipped.id, worn) != Some(EquipSlot::Weapon)
+    {
+        return;
+    }
+    append_comparison(lines, &candidate, worn, db);
+}
+
+/// Appends a header naming `equipped`, then what changes if `hovered` replaces it: the overall
+/// roll, level, powder slots and the largest stat changes.
+fn append_comparison(
+    lines: &mut Vec<(Text, u32)>,
+    hovered: &WynnItem,
+    equipped: &WynnItem,
+    db: &ItemDatabase,
+) {
+    if !hovered.identified || !equipped.identified {
+        return;
+    }
+    let mut comparison = compare_items(hovered, equipped, Some(db));
+    comparison
+        .stats
+        .retain(|stat| stat.trend != Trend::Unchanged);
+    // Stable, so equal changes keep the tooltip's order.
+    comparison
+        .stats
+        .sort_by_key(|stat| std::cmp::Reverse(stat.delta.unsigned_abs()));
+    let hidden = comparison.stats.len().saturating_sub(MAX_COMPARED_STATS);
+    comparison.stats.truncate(MAX_COMPARED_STATS);
+
+    let mut push = |text: String, argb: u32| {
+        let mut line = Text::literal("");
+        append_colored(&mut line, text, argb);
+        lines.push((line, u32::MAX));
+    };
+    let neutral = Trend::Unchanged.argb();
+    push(format!("vs Equipped: {}", equipped.name), neutral);
+    let changes = format_diff_lines(&comparison);
+    if changes.is_empty() {
+        push("No stat changes".to_owned(), neutral);
+    }
+    for change in changes {
+        push(change.text, change.trend.argb());
+    }
+    if hidden > 0 {
+        push(format!("+{hidden} more"), neutral);
     }
 }
 
@@ -124,8 +266,13 @@ fn roll_suffix(roll: &StatRoll) -> String {
 
 /// Adds `suffix` as a child, so the line keeps its own styles.
 fn append(line: &mut Text, suffix: String, quality: RollQuality) {
+    append_colored(line, suffix, quality.argb());
+}
+
+/// Like [`append`], in the colour `argb` without its alpha.
+fn append_colored(line: &mut Text, suffix: String, argb: u32) {
     let mut style = TextStyle::default();
-    style.color = Some(format!("#{:06X}", quality.argb() & 0x00FF_FFFF));
+    style.color = Some(format!("#{:06X}", argb & 0x00FF_FFFF));
     // Not inherited from the line, whose font may only have icons.
     style.italic = Some(false);
     style.font = Some("minecraft:default".to_owned());
@@ -176,11 +323,166 @@ mod tests {
             .collect()
     }
 
+    fn source(id: &str, name: &str, lore: Vec<Text>) -> ItemSource {
+        ItemSource {
+            id: id.to_owned(),
+            name: Text::literal(name),
+            lore,
+        }
+    }
+
+    /// A weapon or armor piece with these lore lines.
+    fn gear(id: &str, name: &str, lore: &[&str]) -> ItemSource {
+        source(id, name, lore.iter().copied().map(Text::literal).collect())
+    }
+
+    fn compared(hovered: &ItemSource, equipped: &ItemSource) -> Vec<(Text, u32)> {
+        let db = ItemDatabase::from_api_v3_json(DATABASE).unwrap();
+        let mut lines = Vec::new();
+        compare_with_equipped(
+            &mut lines,
+            hovered,
+            equipped,
+            &db,
+            &mut ItemCache::default(),
+        );
+        lines
+    }
+
+    /// The text and colour of each line of a comparison.
+    fn colored(lines: &[(Text, u32)]) -> Vec<(String, String)> {
+        lines
+            .iter()
+            .map(|(text, _)| {
+                let color = text.children[0].style.color.clone().unwrap();
+                (text.plain(), color)
+            })
+            .collect()
+    }
+
+    fn expected(lines: &[(&str, &str)]) -> Vec<(String, String)> {
+        lines
+            .iter()
+            .map(|&(text, color)| (text.to_owned(), color.to_owned()))
+            .collect()
+    }
+
+    const GREEN: &str = "#55FF55";
+    const RED: &str = "#FF5555";
+    const GRAY: &str = "#AAAAAA";
+
+    #[test]
+    fn compares_weapons_with_colored_changes() {
+        let hovered = gear(
+            "id",
+            NAME,
+            &[
+                "§a+195% §7Walk Speed",
+                "§c-150% §7Health Regen",
+                "§5Mythic Wand",
+            ],
+        );
+        let equipped = gear(
+            "id",
+            "§5Lament",
+            &[
+                "§a+100% §7Walk Speed",
+                "§c-105% §7Health Regen",
+                "§a+25 §7Agility",
+                "§5Mythic Wand",
+            ],
+        );
+        assert_eq!(
+            colored(&compared(&hovered, &equipped)),
+            expected(&[
+                ("vs Equipped: Lament", GRAY),
+                ("Walk Speed +95%", GREEN),
+                ("Health Regen -45%", RED),
+                ("Agility -25 (lost)", RED),
+            ])
+        );
+    }
+
+    #[test]
+    fn shows_the_overall_roll_when_both_have_one() {
+        let lore = |speed| [speed, "§5Mythic Wand"];
+        let hovered = gear("id", NAME, &lore("§a+195% §7Walk Speed"));
+        let equipped = gear("id", NAME, &lore("§a+45% §7Walk Speed"));
+        let lines = colored(&compared(&hovered, &equipped));
+        assert_eq!(
+            lines[1],
+            (
+                "Overall Roll +100.0% (0.0% → 100.0%)".to_owned(),
+                GREEN.to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn lists_only_the_largest_changes() {
+        let stats: Vec<String> = (1..=15).map(|i| format!("§a+{i} §7Stat{i}")).collect();
+        let mut lore: Vec<&str> = stats.iter().map(String::as_str).collect();
+        lore.push("§5Mythic Wand");
+        let lines = plain(&compared(
+            &gear("id", "§5New", &lore),
+            &gear("id", "§5Old", &["§5Mythic Wand"]),
+        ));
+        assert_eq!(lines.len(), MAX_COMPARED_STATS + 2);
+        assert_eq!(lines[1], "Stat15 +15 (new)");
+        assert_eq!(lines[MAX_COMPARED_STATS], "Stat4 +4 (new)");
+        assert_eq!(lines.last().unwrap(), "+3 more");
+    }
+
+    #[test]
+    fn maps_slots_to_equipment() {
+        let mut items = ItemCache::default();
+        for (name, id, slot) in [
+            ("Leather Helmet", "minecraft:stone", EquipmentSlot::Head),
+            (
+                "Leather Chestplate",
+                "minecraft:stone",
+                EquipmentSlot::Chest,
+            ),
+            ("Leather Leggings", "minecraft:stone", EquipmentSlot::Legs),
+            ("Leather Boots", "minecraft:stone", EquipmentSlot::Feet),
+            // Named for nothing, so the vanilla item tells.
+            (
+                "Crucible",
+                "minecraft:golden_chestplate",
+                EquipmentSlot::Chest,
+            ),
+        ] {
+            let armor = gear(id, name, &["§a+25 §7Agility", "§5Mythic Item"]);
+            let item = armor.parse(&mut items).unwrap();
+            assert_eq!(slot_of(id, item).and_then(equipment_slot), Some(slot));
+        }
+        let wand = gear("id", NAME, &["§5Mythic Wand"]);
+        let item = wand.parse(&mut items).unwrap();
+        assert_eq!(
+            slot_of("id", item).and_then(equipment_slot),
+            Some(EquipmentSlot::MainHand)
+        );
+        assert_eq!(equipment_slot(EquipSlot::Ring), None);
+    }
+
+    #[test]
+    fn skips_the_equipped_item_itself_and_what_cannot_be_compared() {
+        let wand = || gear("id", NAME, &["§a+195% §7Walk Speed", "§5Mythic Wand"]);
+        assert_eq!(compared(&wand(), &wand()), []);
+        for equipped in [
+            gear("id", "Diamond Sword", &[]),
+            gear("id", "§5Unidentified Warp", &["§5Mythic Wand"]),
+            gear("id", "Leather Boots", &["§a+25 §7Agility", "§5Mythic Item"]),
+        ] {
+            assert_eq!(compared(&wand(), &equipped), []);
+        }
+    }
+
     /// Enriches `lines`, whatever they are, as the tooltip of the item with this name and lore.
     fn enrich_as(lines: &mut Vec<(Text, u32)>, name: &str, lore: &[Text], database: &str) {
         let db = ItemDatabase::from_api_v3_json(database).unwrap();
-        let name = Text::literal(name);
-        enrich_item(lines, "id", &name, lore, &db, &mut ItemCache::default());
+        let source = source("id", name, lore.to_vec());
+        enrich_item(lines, &source, &db, &mut ItemCache::default());
     }
 
     fn enriched(name: &str, extra: &[&str], lore: &[String]) -> Vec<(Text, u32)> {
