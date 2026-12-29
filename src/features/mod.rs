@@ -8,6 +8,7 @@ pub mod containers;
 pub mod dump;
 pub mod hud;
 pub mod live_trackers;
+pub mod lootrun_manager;
 pub mod map_tile_loader;
 pub mod overlay_editor;
 pub mod spell_cast;
