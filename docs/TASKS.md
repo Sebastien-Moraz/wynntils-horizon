@@ -103,3 +103,10 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
   - Inventaire (`src/features/inventory_extras.rs`) : barres de remplissage des bourses, de durabilité et de charges, pages de banque nommées (`/wynn bank name|clear|list`, pour le dernier stockage ouvert).
   - Objets et métiers (`src/features/item_guess.rs`) : contenu possible des boîtes non identifiées, XP de métier de la session (`/wynn prof`).
   - Menu (`src/features/wynn_menu.rs`) : `/wynn menu`, `/wynn config export|import <nom>`.
+- [x] **P5-6 — Finitions Vague 7** (pas encore validées en jeu, formats de messages non vérifiés sur une capture réelle)
+  - Classes (`src/features/class_trackers.rs`) : masque, boucliers, distorsion, charge de poudre spéciale, cooldowns et jetons de donjon sur le HUD (`/wynn class`), lus dans le chat, l'actionbar, les boss bars, les sous-titres et le pied du tab list. Totems et bêtes modélisés mais pas alimentés : les étiquettes d'entités ne sont pas encore lues.
+  - Guerre (`src/features/war_tracker.rs`) : tour, DPS d'équipe, temps restant, aura et volée (`/wynn war`), anneau de portée 3D (`/wynn range <rayon|off>`).
+  - Content Book (`src/features/content_book.rs`) : `/wynn book`, donjons, raids, autels et découvertes, avec waypoint.
+  - Chat (`src/features/chat_power.rs`) : messages répétitifs déplacés en notifications sur le HUD, filtres (`/wynn filter welcome|levelup|partyfinder|tips on|off`, non persistés), transcription wynnic et gavellien à copier (`/wynn transcribe`), carnet d'alias (`/wynn alias add|remove|list`, `aliases.toml`) qui n'exécute rien.
+  - Utilitaires (`src/features/streamer_and_info.rs`) : mode streamer (`/wynn streamer on|off`, non persisté) masquant monde, coordonnées et guildes dans les textes du mod, temps sur le monde (`/wynn uptime`), InfoBoxes (`/wynn infobox add|remove|list`, `infoboxes.toml`), équipements enregistrés (`/wynn loadout save|list|show|delete`, `loadouts.toml`).
+  - Écrans (`src/features/emote_and_seaskipper.rs`) : roue d'emotes (`/wynn emotes`, commande affichée à copier, jamais envoyée) et ports du Seaskipper (`/wynn seaskipper`, waypoint au clic).
