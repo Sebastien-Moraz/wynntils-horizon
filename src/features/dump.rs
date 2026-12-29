@@ -3,10 +3,11 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mod_api::{ClientHost, Hand, ItemStack};
+use mod_api::{ClientHost, Hand, ItemStack, Text};
 
-use crate::core::dump::{self, DumpSnapshot, HeldItemDump};
+use crate::core::dump::{self, DumpSnapshot, DumpText, HeldItemDump};
 use crate::core::state::WynnState;
+use crate::features::styled_text::from_mod_text;
 
 /// Reads the current client session and held item into a pure [`DumpSnapshot`].
 pub fn capture(
@@ -26,18 +27,18 @@ pub fn capture(
         Some(titles) => (
             titles.title.map(|t| t.plain()),
             titles.subtitle.map(|t| t.plain()),
-            titles.action_bar.map(|t| t.plain()),
+            titles.action_bar.as_ref().map(dump_text),
         ),
         None => (None, None, None),
     };
 
     let (sidebar_title, sidebar_lines) = match session.client_sidebar() {
         Some(sidebar) => (
-            Some(sidebar.title.plain()),
+            Some(dump_text(&sidebar.title)),
             sidebar
                 .lines
-                .into_iter()
-                .map(|line| line.name.plain())
+                .iter()
+                .map(|line| dump_text(&line.name))
                 .collect(),
         ),
         None => (None, Vec::new()),
@@ -57,7 +58,7 @@ pub fn capture(
 
     let boss_bars = session
         .client_boss_bars()
-        .map(|bars| bars.into_iter().map(|bar| bar.name.plain()).collect())
+        .map(|bars| bars.iter().map(|bar| dump_text(&bar.name)).collect())
         .unwrap_or_default();
 
     let held_item = host
@@ -83,14 +84,17 @@ pub fn capture(
     }
 }
 
+fn dump_text(text: &Text) -> DumpText {
+    DumpText {
+        raw: text.plain(),
+        styled: from_mod_text(text),
+    }
+}
+
 fn held_item_dump(host: &dyn ClientHost, stack: &ItemStack) -> HeldItemDump {
     let id = stack.item().id(host);
-    let name = stack.display_name_plain(host);
-    let lore = stack
-        .lore(host)
-        .into_iter()
-        .map(|line| line.plain())
-        .collect();
+    let name = stack.display_name(host).as_ref().map(dump_text);
+    let lore = stack.lore(host).iter().map(dump_text).collect();
     HeldItemDump {
         id,
         count: stack.count(),

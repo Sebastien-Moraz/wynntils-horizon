@@ -3,7 +3,15 @@
 
 use std::fmt::Write as _;
 
+use super::styled_text::StyledText;
 use super::text_strip::clean;
+
+/// A captured text: its characters as the parsers get them, and its styles.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DumpText {
+    pub raw: String,
+    pub styled: StyledText,
+}
 
 /// Raw text data read from the client session at the moment `/wynn dump` runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -11,16 +19,16 @@ pub struct DumpSnapshot {
     pub timestamp_secs: u64,
     pub server_address: Option<String>,
     pub server_brand: Option<String>,
-    pub action_bar: Option<String>,
+    pub action_bar: Option<DumpText>,
     pub overlay_chat: Option<String>,
     pub title: Option<String>,
     pub subtitle: Option<String>,
-    pub sidebar_title: Option<String>,
-    pub sidebar_lines: Vec<String>,
+    pub sidebar_title: Option<DumpText>,
+    pub sidebar_lines: Vec<DumpText>,
     pub tab_header: Option<String>,
     pub tab_footer: Option<String>,
     pub tab_entries: Vec<String>,
-    pub boss_bars: Vec<String>,
+    pub boss_bars: Vec<DumpText>,
     pub held_item: Option<HeldItemDump>,
     pub parsed_status: Vec<String>,
 }
@@ -30,8 +38,8 @@ pub struct DumpSnapshot {
 pub struct HeldItemDump {
     pub id: String,
     pub count: u32,
-    pub name: Option<String>,
-    pub lore: Vec<String>,
+    pub name: Option<DumpText>,
+    pub lore: Vec<DumpText>,
 }
 
 /// Formats `raw` as a double-quoted Rust string literal with every non-ASCII or control
@@ -94,11 +102,7 @@ pub fn render(snapshot: &DumpSnapshot) -> String {
     }
 
     let _ = writeln!(out, "\n## Action Bar & Titles");
-    write_optional_text(
-        &mut out,
-        "titles.action_bar",
-        snapshot.action_bar.as_deref(),
-    );
+    write_optional_styled(&mut out, "titles.action_bar", snapshot.action_bar.as_ref());
     write_optional_text(
         &mut out,
         "last_overlay_chat",
@@ -108,16 +112,26 @@ pub fn render(snapshot: &DumpSnapshot) -> String {
     write_optional_text(&mut out, "titles.subtitle", snapshot.subtitle.as_deref());
 
     let _ = writeln!(out, "\n## Scoreboard Sidebar");
-    write_optional_text(&mut out, "title", snapshot.sidebar_title.as_deref());
-    write_text_list(&mut out, "lines", &snapshot.sidebar_lines);
+    write_optional_styled(&mut out, "title", snapshot.sidebar_title.as_ref());
+    write_list(
+        &mut out,
+        "lines",
+        &snapshot.sidebar_lines,
+        write_styled_entry,
+    );
 
     let _ = writeln!(out, "\n## Tab List");
     write_optional_text(&mut out, "header", snapshot.tab_header.as_deref());
     write_optional_text(&mut out, "footer", snapshot.tab_footer.as_deref());
-    write_text_list(&mut out, "entries", &snapshot.tab_entries);
+    write_list(
+        &mut out,
+        "entries",
+        &snapshot.tab_entries,
+        |out, indent, raw| write_entry(out, indent, raw),
+    );
 
     let _ = writeln!(out, "\n## Boss Bars");
-    write_text_list(&mut out, "bars", &snapshot.boss_bars);
+    write_list(&mut out, "bars", &snapshot.boss_bars, write_styled_entry);
 
     let _ = writeln!(out, "\n## Held Item (Main Hand)");
     match &snapshot.held_item {
@@ -126,8 +140,8 @@ pub fn render(snapshot: &DumpSnapshot) -> String {
         }
         Some(item) => {
             let _ = writeln!(out, "id: {} (count: {})", item.id, item.count);
-            write_optional_text(&mut out, "name", item.name.as_deref());
-            write_text_list(&mut out, "lore", &item.lore);
+            write_optional_styled(&mut out, "name", item.name.as_ref());
+            write_list(&mut out, "lore", &item.lore, write_styled_entry);
         }
     }
 
@@ -166,15 +180,38 @@ fn write_optional_text(out: &mut String, label: &str, value: Option<&str>) {
     }
 }
 
-fn write_text_list(out: &mut String, label: &str, items: &[String]) {
+fn write_optional_styled(out: &mut String, label: &str, value: Option<&DumpText>) {
+    write_optional_text(out, label, value.map(|text| text.raw.as_str()));
+    if let Some(text) = value {
+        write_runs(out, "  ", text);
+    }
+}
+
+fn write_list<T>(
+    out: &mut String,
+    label: &str,
+    items: &[T],
+    write: impl Fn(&mut String, &str, &T),
+) {
     if items.is_empty() {
         let _ = writeln!(out, "{label}: []");
         return;
     }
     let _ = writeln!(out, "{label} ({}):", items.len());
-    for (i, raw) in items.iter().enumerate() {
+    for (i, item) in items.iter().enumerate() {
         let _ = writeln!(out, "  [{i}]");
-        write_entry(out, "    ", raw);
+        write(out, "    ", item);
+    }
+}
+
+fn write_styled_entry(out: &mut String, indent: &str, text: &DumpText) {
+    write_entry(out, indent, &text.raw);
+    write_runs(out, indent, text);
+}
+
+fn write_runs(out: &mut String, indent: &str, text: &DumpText) {
+    if !text.styled.is_empty() {
+        let _ = writeln!(out, "{indent}runs:  {}", text.styled.debug_runs());
     }
 }
 
@@ -193,6 +230,14 @@ fn write_entry(out: &mut String, indent: &str, raw: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::styled_text::PartStyle;
+
+    fn text(raw: &str) -> DumpText {
+        DumpText {
+            raw: raw.to_owned(),
+            styled: StyledText::from_legacy(raw),
+        }
+    }
 
     #[test]
     fn formats_ascii_and_pua_codepoints_as_rust_literal() {
@@ -206,25 +251,33 @@ mod tests {
 
     #[test]
     fn renders_full_snapshot_with_all_sections() {
+        let mut divider = text("§7Mythic Wand");
+        divider.styled.push(
+            "\u{E000}",
+            &PartStyle {
+                font: Some("minecraft:tooltip/divider".into()),
+                ..PartStyle::default()
+            },
+        );
         let snapshot = DumpSnapshot {
             timestamp_secs: 1_700_000_000,
             server_address: Some("play.wynncraft.com".into()),
             server_brand: Some("Wynncraft".into()),
-            action_bar: Some("§c❤ 100/200 \u{E010}".into()),
+            action_bar: Some(text("§c❤ 100/200 \u{E010}")),
             overlay_chat: None,
             title: Some("Detlas".into()),
             subtitle: None,
-            sidebar_title: Some("Wynncraft".into()),
-            sidebar_lines: vec!["§6Tracked Quest:".into(), "§fThe Envoy".into()],
+            sidebar_title: Some(text("Wynncraft")),
+            sidebar_lines: vec![text("§6Tracked Quest:"), text("§fThe Envoy")],
             tab_header: Some("play.wynncraft.com".into()),
             tab_footer: None,
             tab_entries: vec!["Global [WC12]".into()],
-            boss_bars: vec!["World Event".into()],
+            boss_bars: vec![text("World Event")],
             held_item: Some(HeldItemDump {
                 id: "minecraft:diamond_shovel".into(),
                 count: 1,
-                name: Some("§5Warp".into()),
-                lore: vec!["§7Mythic Wand".into()],
+                name: Some(text("§5Warp")),
+                lore: vec![divider],
             }),
             parsed_status: vec!["On Wynncraft (play.wynncraft.com)".into()],
         };
@@ -237,6 +290,16 @@ mod tests {
         assert!(report.contains("clean: ❤ 100/200"));
         assert!(report.contains("id: minecraft:diamond_shovel (count: 1)"));
         assert!(report.contains("Global [WC12]"));
+        for runs in [
+            r##"{#FF5555}"\u{2764} 100/200 \u{E010}""##,
+            r##"{}"Wynncraft""##,
+            r##"{#FFAA00}"Tracked Quest:""##,
+            r##"{}"World Event""##,
+            r##"{#AA00AA}"Warp""##,
+            r##"{#AAAAAA}"Mythic Wand" {tooltip/divider}"\u{E000}""##,
+        ] {
+            assert!(report.contains(&format!("runs:  {runs}\n")), "{runs}");
+        }
         assert_eq!(
             summary(&snapshot),
             "actionbar=yes, sidebar=2 lines, tab=1 entries, boss_bars=1, held=minecraft:diamond_shovel"
