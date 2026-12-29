@@ -48,21 +48,21 @@
     "semantic_hash": ""
   },
   "src/features/commands.rs": {
-    "mtime": 1798500244.3587835,
-    "seen": 1798500297.35228,
-    "ast_hash": "41f852db96609bb4c7fc6d6eb74806b5",
+    "mtime": 1798543243.2611575,
+    "seen": 1798543412.8715057,
+    "ast_hash": "6aa18961f7b64d420bfeb2f18848cbdf",
     "semantic_hash": ""
   },
   "src/features/hud.rs": {
-    "mtime": 1798542326.3535552,
-    "seen": 1798542367.4819834,
-    "ast_hash": "456b0ced7889987106f5827af468c22a",
+    "mtime": 1798543242.8751526,
+    "seen": 1798543412.8715134,
+    "ast_hash": "329a82fa1b7670df990930f70c07f941",
     "semantic_hash": ""
   },
   "src/features/mod.rs": {
-    "mtime": 1798539051.7766616,
-    "seen": 1798539077.093745,
-    "ast_hash": "fb561b56fc7e4cf7f1dc99e8ffc2dda6",
+    "mtime": 1798543126.89668,
+    "seen": 1798543412.871515,
+    "ast_hash": "36cdf3834a432d1def611d6dfb2f3fb0",
     "semantic_hash": ""
   },
   "src/features/sync.rs": {
@@ -72,9 +72,9 @@
     "semantic_hash": ""
   },
   "src/lib.rs": {
-    "mtime": 1798542326.5535576,
-    "seen": 1798542367.4819968,
-    "ast_hash": "29b75489c33eed8205020655e77cd5f0",
+    "mtime": 1798543308.8679903,
+    "seen": 1798543412.87153,
+    "ast_hash": "0a80e640bdad3269eaa33ff5e76cf37b",
     "semantic_hash": ""
   },
   "AGENTS.md": {
@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "docs/TASKS.md": {
-    "mtime": 1798537787.2557633,
-    "seen": 1798537896.901859,
-    "ast_hash": "681a9cc0221c4db21424ab786075cfa0",
+    "mtime": 1798543410.2922778,
+    "seen": 1798543412.87154,
+    "ast_hash": "5ec5c7ac0be55cafdc82965ae777d165",
     "semantic_hash": ""
   },
   "src/core/chat.rs": {
@@ -216,9 +216,9 @@
     "semantic_hash": ""
   },
   "src/features/tooltips.rs": {
-    "mtime": 1798542299.7232192,
-    "seen": 1798542367.4819932,
-    "ast_hash": "2f360d143b5ca374e1f7a4a80cb4e5ef",
+    "mtime": 1798543126.88768,
+    "seen": 1798543412.8715248,
+    "ast_hash": "f61743d62e48027a7b19ecb1620f41c0",
     "semantic_hash": ""
   },
   "src/features/world_render.rs": {
@@ -369,6 +369,18 @@
     "mtime": 1798541017.6681406,
     "seen": 1798541076.36679,
     "ast_hash": "4fd35c0f2776a67e8c6b8aae0f0e0dfd",
+    "semantic_hash": ""
+  },
+  "src/features/overlay_editor.rs": {
+    "mtime": 1798543317.2930973,
+    "seen": 1798543412.8715172,
+    "ast_hash": "997b116e2afb38a17941858cb5729aac",
+    "semantic_hash": ""
+  },
+  "src/features/world_map_screen.rs": {
+    "mtime": 1798543317.2940972,
+    "seen": 1798543412.8715265,
+    "ast_hash": "992d53fc4ea21a83c701d7ac78baeb81",
     "semantic_hash": ""
   }
 }

@@ -1,17 +1,17 @@
 # Graph Report - wynntils-horizon  (2026-12-29)
 
 ## Corpus Check
-- 61 files · ~105,633 words
+- 63 files · ~113,028 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 3 file(s) not represented in the graph (top: (none) 2, .toml 1)
 
 ## Summary
-- 2744 nodes · 6197 edges · 118 communities (111 shown, 7 thin omitted)
-- Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 285 edges (avg confidence: 0.85)
+- 2949 nodes · 6798 edges · 125 communities (117 shown, 8 thin omitted)
+- Extraction: 95% EXTRACTED · 5% INFERRED · 0% AMBIGUOUS · INFERRED: 315 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f6e7a55b`
+- Built from commit: `966a304c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -27,9 +27,9 @@
 - WynnCommand
 - mod-wynntils_horizon
 - config.rs
-- ChatChannel
+- overlay_editor.rs
 - trackers.rs
-- JsonValue
+- json.rs
 - Waypoint
 - api_sync.rs
 - items.rs
@@ -47,7 +47,7 @@
 - draw_slot
 - 1. Inventaire des Features (`features`)
 - open_bar
-- DiscoveryTracker
+- world_map_screen.rs
 - 2. Les 11 Handlers (`handlers/`)
 - Référence Wynntils (Java) — Partie 2 : Models & Services
 - ContainerKind
@@ -65,7 +65,7 @@
 - Wynntils Horizon — Agent Guide
 - Architecture — Wynntils Horizon
 - ItemDatabase
-- Wynntils Horizon
+- commands.rs
 - quests.rs
 - overlay_layout.rs
 - world_map.rs
@@ -85,188 +85,203 @@
 - core/containers.rs
 - WorldMap
 - RgbaImage
-- state.rs
+- EmeraldAmount
 - MapLayer
 - api_v3.rs
 - map_tiles.rs
 - TileKey
-- Click
+- .render
 - StyledText
 - click
-- Meter
+- JsonValue
 - Config
 - Corner
 - ItemPages
 - chat_filter.rs
-- SpellSlot
-- Element
+- WorldMapScreen
+- Parser
 - Region
 - .parse
 - Element
 - TradeListing
 - TaxRate
 - TradeHistory
-- .is_empty
+- Test
 - TradeSide
 - WaypointKind
-- prefix_glyphs
-- classify_styled
+- .read
+- assert_all
 - EquipSlot
 - TileGrid
-- Anchor
+- .paint
 - Key
 - RecipientType
-- CharacterClass
-- clean
+- Profession
+- draw_slot
 - TradeStatus
-- WorldRect
-- SpellQueue
+- .render_plan
+- 1. Models — Items & Gear
+- parse_territories
 - 3. PUA, fontes et glyphes
 - 4. Intégration Minecraft (`mc/mixin/`, `mc/event/`, `mc/extension/`)
 - check
-- ChatTab
+- Shared
 - .from_title
 - 1. Architecture globale et cycle de vie
 - TradeFilterPresets
 - MapInput
+- Element
 - StatUnit
 - Section
+- WaypointKind
+- decode_prefix
+- 3. `services/itemfilter` — recherche d'items
 - .new
 - TileRange
-- Direction
+- 7. Sources de données externes
+- helpers_of_every_kind
+- RollGauge
 
 ## God Nodes (most connected - your core abstractions)
-1. `ContainerKind` - 53 edges
-2. `WynnItem` - 51 edges
+1. `WynnItem` - 54 edges
+2. `ContainerKind` - 53 edges
 3. `StyledText` - 51 edges
 4. `WorldMap` - 42 edges
-5. `JsonValue` - 34 edges
-6. `WynnState` - 33 edges
-7. `MapCamera` - 33 edges
-8. `OverlayEditor` - 31 edges
-9. `SearchBox` - 30 edges
-10. `parse()` - 29 edges
+5. `MapCamera` - 38 edges
+6. `OverlayEditor` - 35 edges
+7. `JsonValue` - 34 edges
+8. `WynnState` - 33 edges
+9. `Shared` - 31 edges
+10. `Waypoint` - 31 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `2. Écarts concrets dans `/home/dev/wynntils-horizon`` --references--> `enrich()`  [EXTRACTED]
   docs/wynntils-ref/04-gemini-second-opinion.md → src/features/tooltips.rs
-- `process_styled()` --calls--> `classify_styled()`  [INFERRED]
-  src/features/chat_filter.rs → src/core/chat.rs
-- `process_styled()` --calls--> `extract_encoded_items()`  [INFERRED]
-  src/features/chat_filter.rs → src/core/item_encoding.rs
-- `process_styled()` --calls--> `from_mod_text()`  [INFERRED]
-  src/features/chat_filter.rs → src/features/styled_text.rs
-- `unknown_items_fall_back_to_their_gauges()` --calls--> `colored()`  [INFERRED]
-  src/features/tooltips.rs → src/features/chat_filter.rs
+- `overlay_rows()` --calls--> `tracker()`  [INFERRED]
+  src/features/hud.rs → src/core/emeralds.rs
+- `panel_shrinks_and_never_passes_the_middle()` --calls--> `badge()`  [INFERRED]
+  src/features/hud.rs → src/features/containers.rs
+- `full_view()` --calls--> `bar()`  [INFERRED]
+  src/features/hud.rs → src/core/territories.rs
+- `layout_sections_stay_in_their_boxes_without_overlap()` --calls--> `default_layout()`  [INFERRED]
+  src/features/hud.rs → src/core/overlay_layout.rs
 
 ## Import Cycles
 - 2-file cycle: `src/core/dump.rs -> src/core/styled_text.rs -> src/core/dump.rs`
 
-## Communities (118 total, 7 thin omitted)
+## Communities (125 total, 8 thin omitted)
 
 ### Community 0 - "actionbar.rs"
-Cohesion: 0.08
-Nodes (51): ActionBar, Awakened, awakened_charge(), awakened(), banner(), classic_line(), cleaned_line_reads_by_position(), click_word() (+43 more)
+Cohesion: 0.07
+Nodes (62): ActionBar, Awakened, awakened_charge(), awakened(), banner(), classic_line(), cleaned_line_reads_by_position(), click_word() (+54 more)
 
 ### Community 1 - "WynnState"
-Cohesion: 0.16
-Nodes (16): a_faded_action_bar_ends_the_spell(), a_new_connection_keeps_only_the_switches(), ActionBarLine, Plain, Styled, badge_joins_world_and_quest(), demo_shows_offline_and_never_over_real_values(), on_wynn() (+8 more)
+Cohesion: 0.11
+Nodes (23): MiniQuestProgress, a_faded_action_bar_ends_the_spell(), a_new_connection_keeps_only_the_switches(), ActionBarLine, Plain, Styled, badge_joins_world_and_quest(), demo_shows_offline_and_never_over_real_values() (+15 more)
+
+### Community 2 - "AGENTS.md"
+Cohesion: 0.29
+Nodes (5): Wynntils Horizon, Compiler et lancer / Build and run, Documentation & Planification, Wynntils Horizon, État actuel (Phases 0-2, 1, 2, 3 partielle & 4 partielle)
 
 ### Community 3 - "hud.rs"
-Cohesion: 0.08
-Nodes (47): Bar, HudView, BACKGROUND, BADGE_TEXT, BAR_HEIGHT, BAR_WIDTH, combined_panel_stacks_every_row(), content_size() (+39 more)
+Cohesion: 0.07
+Nodes (46): Bar, BACKGROUND, BADGE_TEXT, BAR_HEIGHT, BAR_WIDTH, combined_panel_stacks_every_row(), content_size(), draw() (+38 more)
 
 ### Community 4 - "core/spell_cast.rs"
-Cohesion: 0.17
-Nodes (7): anti_spam_cap_rejects_at_six_clicks(), clear_drops_clicks_and_resets_cooldown(), DEFAULT_TICK_INTERVAL, MAX_QUEUED_CLICKS, set_interval_updates_spacing_and_clamps(), tick_pacing_clamps_zero_interval_to_one(), tick_pacing_with_default_interval()
+Cohesion: 0.08
+Nodes (26): Click, Left, Right, L, R, anti_spam_cap_rejects_at_six_clicks(), archer_sequences_are_inverted(), clear_drops_clicks_and_resets_cooldown() (+18 more)
+
+### Community 5 - "lib.rs"
+Cohesion: 0.08
+Nodes (4): EYE_HEIGHT, player_position(), PROFILES_FILE, WynntilsMod
 
 ### Community 6 - "world_render.rs"
 Cohesion: 0.07
 Nodes (49): an_empty_path_has_no_nearest_point(), assert_close(), chest(), ChestNode, chests_are_unique_per_block(), DEFAULT_PATH_COLOR, finds_chests_within_an_inclusive_radius(), finds_the_nearest_point() (+41 more)
 
 ### Community 7 - "rolls.rs"
-Cohesion: 0.10
-Nodes (23): a_fixed_stat_is_perfect(), a_less_negative_roll_is_better(), a_lower_spell_cost_is_better(), BY_NAME, canonical_stat_name(), LISTED, live_stat_names_are_the_canonical_ones(), overall_roll() (+15 more)
+Cohesion: 0.09
+Nodes (24): a_fixed_stat_is_perfect(), a_less_negative_roll_is_better(), a_lower_spell_cost_is_better(), BY_NAME, canonical_stat_name(), LISTED, live_stat_names_are_the_canonical_ones(), overall_roll() (+16 more)
 
 ### Community 8 - "WynnCommand"
-Cohesion: 0.11
-Nodes (20): commands_change_the_state(), literal_paths(), LITERAL_USAGES, literals(), register(), WynnCommand, ApiRefresh, Demo (+12 more)
+Cohesion: 0.09
+Nodes (26): commands_change_the_state(), WynnCommand, ApiRefresh, ChatTab, Chests, Demo, Dps, Dump (+18 more)
 
 ### Community 10 - "config.rs"
 Cohesion: 0.12
 Nodes (29): a_malformed_header_does_not_leak_into_the_previous_section(), awkward_names_round_trip(), custom(), default_round_trips(), defaults(), every_setting_round_trips(), extreme_positions_round_trip(), finite_or() (+21 more)
 
-### Community 11 - "ChatChannel"
-Cohesion: 0.14
-Nodes (18): ChatChannel, Combat, General, Guild, Loot, Party, System, Whisper (+10 more)
+### Community 11 - "overlay_editor.rs"
+Cohesion: 0.08
+Nodes (44): default_layout(), DPS, HANDLE_REACH, NUDGE_STEP, QUEST, a_click_and_other_buttons_change_nothing(), a_corner_of_the_selection_resizes(), arrows_nudge_and_r_resets() (+36 more)
 
 ### Community 12 - "trackers.rs"
 Cohesion: 0.07
 Nodes (45): a_bare_lootrun_header_is_active(), a_lootrun_and_a_raid_do_not_mix(), ActiveBuff, applying_refreshes_by_name(), buff(), buff_lines(), buffs_count_down_and_expire(), BuffTracker (+37 more)
 
-### Community 13 - "JsonValue"
-Cohesion: 0.09
-Nodes (19): integers_are_whole_and_in_range(), JsonValue, Array, Bool, Null, Number, Object, String (+11 more)
+### Community 13 - "json.rs"
+Cohesion: 0.17
+Nodes (8): integers_are_whole_and_in_range(), MAX_DEPTH, number(), numbers(), parse(), string(), strings_keep_utf8_and_resolve_escapes(), unicode_escapes_and_surrogate_pairs()
 
 ### Community 14 - "Waypoint"
-Cohesion: 0.16
+Cohesion: 0.14
 Nodes (17): add_custom_replaces_the_same_name_in_place(), all_active_includes_pois_only_when_shown(), all_active_skips_disabled_waypoints(), builtin_pois(), builtin_pois_are_the_major_cities(), custom(), distances(), distances_do_not_overflow() (+9 more)
 
 ### Community 15 - "api_sync.rs"
-Cohesion: 0.10
+Cohesion: 0.14
 Nodes (20): a_download_is_loaded_and_cached(), a_failed_download_keeps_the_database_and_the_cache(), a_missing_or_broken_cache_is_downloaded_again(), answers_to_other_requests_are_ignored(), API_DB_TOKEN, API_DB_URL, ApiSync, CACHE_FILE (+12 more)
 
 ### Community 16 - "items.rs"
-Cohesion: 0.06
-Nodes (47): assert_glyph_wand(), crafted_item(), DARK_GRAY_RGB, DIVIDER_FONT, durability(), ELEMENTS, EMBLEM_FONTS, emerald_pouch() (+39 more)
+Cohesion: 0.07
+Nodes (42): assert_glyph_wand(), crafted_item(), DARK_GRAY_RGB, DIVIDER_FONT, durability(), ELEMENTS, EMBLEM_FONTS, emerald_pouch() (+34 more)
 
 ### Community 17 - "draw_bar"
-Cohesion: 0.17
-Nodes (16): badges(), bar_shows_the_placeholder_or_the_text_inside_itself(), border_shows_errors_until_they_are_fixed(), draw_badge(), draw_bar(), draw_border(), draw_lock(), draw_marks() (+8 more)
+Cohesion: 0.22
+Nodes (14): badges(), bar_shows_the_placeholder_or_the_text_inside_itself(), draw_badge(), draw_bar(), draw_border(), draw_lock(), draw_marks(), draw_rarity() (+6 more)
 
 ### Community 18 - "core/styled_text.rs"
 Cohesion: 0.06
-Nodes (52): DumpSnapshot, DumpText, empty_snapshot_renders_cleanly(), format_rust_literal(), formats_ascii_and_pua_codepoints_as_rust_literal(), HeldItemDump, non_ascii_codepoints(), render() (+44 more)
+Nodes (53): DumpSnapshot, DumpText, empty_snapshot_renders_cleanly(), format_rust_literal(), formats_ascii_and_pua_codepoints_as_rust_literal(), HeldItemDump, non_ascii_codepoints(), render() (+45 more)
 
 ### Community 19 - "ItemKind"
 Cohesion: 0.11
-Nodes (25): build(), emerald_pouch_kind(), ItemKind, Accessory, Armour, Charm, Crafted, EmeraldPouch (+17 more)
+Nodes (24): build(), emerald_pouch_kind(), ItemKind, Accessory, Armour, Charm, Crafted, EmeraldPouch (+16 more)
 
 ### Community 20 - "Rarity"
-Cohesion: 0.11
-Nodes (14): name_rarity(), NameTint, Rarity, .ALL, Crafted, Fabled, Legendary, Mythic (+6 more)
+Cohesion: 0.12
+Nodes (13): name_rarity(), Rarity, .ALL, Crafted, Fabled, Legendary, Mythic, rarity_names_round_trip() (+5 more)
 
 ### Community 21 - "SearchBox"
-Cohesion: 0.17
+Cohesion: 0.16
 Nodes (10): caret_stays_in_bounds(), check(), edits_multibyte_text_at_the_caret(), edits_replace_a_selection(), filled(), focus_keeps_the_text(), is_typable(), refuses_untypable_characters_and_overlong_text() (+2 more)
 
 ### Community 22 - "item_encoding.rs"
-Cohesion: 0.07
-Nodes (46): AREA_A, AREA_B, decode(), decode_prefix(), Element, Air, .ALL, Earth (+38 more)
+Cohesion: 0.11
+Nodes (35): AREA_A, AREA_B, decode(), encode(), EncodedItem, encoding_cuts_what_exceeds_the_limits(), every_byte_pair_and_single_byte_round_trips(), every_truncation_is_rejected() (+27 more)
 
 ### Community 23 - "AttackSpeed"
 Cohesion: 0.22
 Nodes (9): AttackSpeed, Fast, Normal, Slow, SuperFast, SuperSlow, VeryFast, VerySlow (+1 more)
 
 ### Community 24 - ".read"
-Cohesion: 0.11
-Nodes (18): decode_banners(), is_requirement(), LoreFacts, LoreSection, LoreSectionKind, BaseStats, Footer, Header (+10 more)
+Cohesion: 0.17
+Nodes (11): LoreSection, LoreSectionKind, BaseStats, Footer, Header, Identifications, MajorIds, Powders (+3 more)
 
 ### Community 25 - "tab_list.rs"
-Cohesion: 0.18
-Nodes (11): character(), class_and_level(), class_and_level_on_one_line(), find_world(), global_world(), is_world_id(), labelled_character(), NONE (+3 more)
+Cohesion: 0.12
+Nodes (19): Character, character(), CharacterClass, Archer, Assassin, Mage, Shaman, Warrior (+11 more)
 
 ### Community 26 - "containers.rs"
 Cohesion: 0.05
-Nodes (43): ALT, AT, BADGE_SCALE, BADGE_TEXT, BAR, BAR_BACKGROUND, BAR_BORDER, BAR_BORDER_ERROR (+35 more)
+Nodes (39): ALT, AT, BADGE_SCALE, BADGE_TEXT, BAR, BAR_BACKGROUND, BAR_BORDER, BAR_BORDER_ERROR (+31 more)
 
 ### Community 27 - "ContainerSearch"
-Cohesion: 0.25
-Nodes (6): cancel_if(), clear_rect(), container_kind(), ContainerSearch, contains(), TypedQuery
+Cohesion: 0.27
+Nodes (5): cancel_if(), clear_rect(), container_kind(), ContainerSearch, contains()
 
 ### Community 28 - "draw_slot"
-Cohesion: 0.33
-Nodes (6): Badge, badge(), Tier, Unidentified, queued_marks_are_drawn_once_with_the_dim_first(), SlotMarks
+Cohesion: 0.50
+Nodes (5): Badge, badge(), Tier, Unidentified, queued_marks_are_drawn_once_with_the_dim_first()
 
 ### Community 29 - "1. Inventaire des Features (`features`)"
 Cohesion: 0.05
@@ -276,29 +291,29 @@ Nodes (39): 0. Architecture commune, 1. Inventaire des Features (`features`), 2.
 Cohesion: 0.25
 Nodes (8): clicks_on_the_bar_are_taken_with_their_release(), closing_the_screen_keeps_the_query(), each_taken_button_keeps_its_own_release(), focused_bar_takes_every_key(), open_bar(), overall_filters_use_the_estimated_roll(), typed_filters_find_parsed_items(), unfocused_bar_takes_only_its_shortcut()
 
-### Community 31 - "DiscoveryTracker"
-Cohesion: 0.20
-Nodes (10): counts_each_discovery_once(), Discovery, DISCOVERY_HEADINGS, DiscoveryKind, Secret, Territory, World, DiscoveryTracker (+2 more)
+### Community 31 - "world_map_screen.rs"
+Cohesion: 0.09
+Nodes (30): a_left_drag_pans_until_released(), a_right_click_asks_for_a_waypoint_there(), assert_near(), BAR, BAR_HEIGHT, bars_and_other_buttons_do_nothing(), CANVAS, GRID (+22 more)
 
 ### Community 32 - "2. Les 11 Handlers (`handlers/`)"
 Cohesion: 0.18
 Nodes (11): 2.10 `wrappedscreen/WrappedScreenHandler`, 2.1 `actionbar/ActionBarHandler`, 2.2 `bossbar/BossBarHandler`, 2.3 `chat/ChatHandler` + `command/CommandHandler`, 2.4 `container/ContainerQueryHandler`, 2.5 `item/ItemHandler`, 2.6 `labels/LabelHandler`, 2.7 `particle/ParticleHandler` (+3 more)
 
 ### Community 33 - "Référence Wynntils (Java) — Partie 2 : Models & Services"
-Cohesion: 0.06
-Nodes (33): 0. Architecture, 1.1 Pipeline d'annotation, 1.2 Hiérarchie, 1.3 GearInfo (statique) et GearInstance (exemplaire), 1.4 Stats, rolls, étoiles (`models.stats`), 1.5 Encodage d'items (partage chat), 1.6 Autres models « items », 1.7 Conteneurs (`models.containers`) (+25 more)
+Cohesion: 0.13
+Nodes (14): 0. Architecture, 2. Models — Personnage, combat, monde, 4. `services/itemweight`, 5.1 `services/map`, 5.2 `services/mapdata` (nouveau modèle déclaratif), 5. Carte, 6. Autres services, 8. Pistes pour le portage Rust (wynntils-horizon) (+6 more)
 
 ### Community 34 - "ContainerKind"
 Cohesion: 0.05
-Nodes (38): ContainerKind, AbilityTree, AccountBank, Aspects, Blacksmith, BlockBank, Bookshelf, CharacterBank (+30 more)
+Nodes (37): ContainerKind, AbilityTree, AccountBank, Aspects, Blacksmith, BlockBank, Bookshelf, CharacterBank (+29 more)
 
 ### Community 35 - "sidebar.rs"
-Cohesion: 0.18
-Nodes (13): EVENT_LABELS, HEADERS, is_header(), labelled(), labelled_lines(), parse(), Sidebar, spacers_and_objective_headers_end_the_tracked_section() (+5 more)
+Cohesion: 0.11
+Nodes (23): EVENT_LABELS, HEADERS, is_header(), labelled(), labelled_lines(), parse(), Sidebar, spacers_and_objective_headers_end_the_tracked_section() (+15 more)
 
 ### Community 36 - "tooltips.rs"
-Cohesion: 0.19
-Nodes (21): ItemCache, append(), appends_ranges_and_the_overall_roll(), DATABASE, enrich(), enrich_as(), enrich_item(), enrich_lines() (+13 more)
+Cohesion: 0.11
+Nodes (43): ItemCache, ItemDatabase, append(), append_colored(), append_comparison(), appends_ranges_and_the_overall_roll(), colored(), compare_with_equipped() (+35 more)
 
 ### Community 37 - "item_cache.rs"
 Cohesion: 0.15
@@ -309,8 +324,8 @@ Cohesion: 0.16
 Nodes (13): Connection, Offline, Other, Wynncraft, accepts_wynncraft_addresses(), DOMAINS, is_wynncraft(), normalize_host() (+5 more)
 
 ### Community 39 - "emeralds.rs"
-Cohesion: 0.05
-Nodes (45): a_clock_stepping_back_is_harmless(), compact_and_full(), EmeraldAmount, EmeraldParts, EMERALDS, EMERALDS_PER_EB, EMERALDS_PER_LE, EMERALDS_PER_STX (+37 more)
+Cohesion: 0.11
+Nodes (23): a_clock_stepping_back_is_harmless(), EMERALDS, EMERALDS_PER_EB, EMERALDS_PER_LE, EMERALDS_PER_STX, Gain, old_gains_leave_the_window(), parse() (+15 more)
 
 ### Community 40 - "territories.rs"
 Cohesion: 0.08
@@ -345,44 +360,44 @@ Cohesion: 0.33
 Nodes (6): 1. Principes directeurs, 2. Architecture actuelle (Phase 1), 3. Architecture cible (Phases 2 à 5), 4. Correspondance Wynntils ↔ API Horizon (`mod_api`), 5. Contraintes techniques à garder en tête, Architecture — Wynntils Horizon
 
 ### Community 48 - "ItemDatabase"
-Cohesion: 0.17
-Nodes (13): lower_is_better(), range_of(), ItemDatabase, ItemSpec, Listing<'a>, malformed_parts_are_skipped(), percent_and_raw_stats_of_an_item_are_told_apart(), range() (+5 more)
+Cohesion: 0.18
+Nodes (13): lower_is_better(), range_of(), database_name(), IdentifiedStat, ItemSpec, Listing<'a>, malformed_parts_are_skipped(), percent_and_raw_stats_of_an_item_are_told_apart() (+5 more)
 
-### Community 49 - "Wynntils Horizon"
-Cohesion: 0.50
-Nodes (4): Compiler et lancer / Build and run, Documentation & Planification, Wynntils Horizon, État actuel (Phases 0-2, 1, 2, 3 partielle & 4 partielle)
+### Community 49 - "commands.rs"
+Cohesion: 0.13
+Nodes (18): chest_lines(), dps_lines(), emerald_lines(), emerald_value(), emerald_values(), format_chests(), format_dps(), format_emeralds() (+10 more)
 
 ### Community 50 - "quests.rs"
-Cohesion: 0.15
-Nodes (15): after_at(), bracketed(), Coords, coords(), distance_without_height(), extract_coords(), extracts_every_coordinate_format(), leading_int() (+7 more)
+Cohesion: 0.10
+Nodes (24): after_at(), bracketed(), Coords, coords(), counts_each_discovery_once(), Discovery, DISCOVERY_HEADINGS, DiscoveryKind (+16 more)
 
 ### Community 51 - "overlay_layout.rs"
 Cohesion: 0.08
-Nodes (33): anchors_align_to_their_side_of_the_screen(), bad_numbers_never_escape(), BUFFS, default_layout(), default_layout_has_every_overlay_once_without_overlap(), DPS, EMERALDS, from_toml() (+25 more)
+Nodes (32): anchors_align_to_their_side_of_the_screen(), bad_numbers_never_escape(), BUFFS, default_layout_has_every_overlay_once_without_overlap(), Direction, Down, Left, Right (+24 more)
 
 ### Community 52 - "world_map.rs"
 Cohesion: 0.09
 Nodes (26): centers_on_a_known_player(), DEFAULT_CENTER, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, DEFAULT_ZOOM, DRAG_THRESHOLD, EASE_RATE, FRAME (+18 more)
 
 ### Community 53 - "WynnItem"
-Cohesion: 0.13
-Nodes (31): an_unrated_item_has_no_roll_delta(), compare_items(), compares_every_kind_of_delta(), costs_are_inverted_without_a_database(), DATABASE, DiffLine, format_diff_lines(), identical_items_have_nothing_to_show() (+23 more)
+Cohesion: 0.14
+Nodes (32): an_unrated_item_has_no_roll_delta(), compare_items(), compares_every_kind_of_delta(), costs_are_inverted_without_a_database(), DATABASE, DiffLine, format_diff_lines(), identical_items_have_nothing_to_show() (+24 more)
 
 ### Community 54 - "item_weights.rs"
 Cohesion: 0.13
-Nodes (23): a_negative_weight_inverts_the_roll(), assert_close(), bad_documents_are_refused_and_bad_entries_skipped(), builtin_presets(), DATABASE, database_name(), DEFAULT_NAME, every_layout_reads_the_same() (+15 more)
+Nodes (22): a_negative_weight_inverts_the_roll(), assert_close(), bad_documents_are_refused_and_bad_entries_skipped(), builtin_presets(), DATABASE, DEFAULT_NAME, every_layout_reads_the_same(), LORE (+14 more)
 
 ### Community 55 - "chat.rs"
-Cohesion: 0.08
-Nodes (29): a_new_message_is_cleaned_and_classified(), AQUA, assert_channel(), combat_lines(), COMBAT_STARTS, DEFAULT_DEDUP_WINDOW_SECS, font_path(), general_lines() (+21 more)
+Cohesion: 0.06
+Nodes (56): a_new_message_is_cleaned_and_classified(), a_prefix_after_words_is_not_one(), AQUA, assert_channel(), captured_text_that_is_not_chat_is_info(), channel_prefixes_need_their_colour(), classify(), classify_styled() (+48 more)
 
 ### Community 56 - ".new"
-Cohesion: 0.12
-Nodes (20): a_closed_map_ignores_input(), a_long_frame_is_cut_short(), a_secondary_drag_does_nothing(), assert_near(), center(), centering_glides_and_may_leave_the_world(), dragging_cancels_a_glide(), dragging_during_a_zoom_carries_the_anchor_along() (+12 more)
+Cohesion: 0.13
+Nodes (19): a_long_frame_is_cut_short(), a_secondary_drag_does_nothing(), assert_near(), center(), centering_glides_and_may_leave_the_world(), dragging_cancels_a_glide(), dragging_during_a_zoom_carries_the_anchor_along(), dragging_moves_the_map_with_the_mouse() (+11 more)
 
 ### Community 57 - "Test"
-Cohesion: 0.11
-Nodes (19): can_reroll(), fits_pattern(), kind_words(), normalize(), normalized(), parse_number(), parse_numbers(), parse_text() (+11 more)
+Cohesion: 0.16
+Nodes (9): can_reroll(), fits_pattern(), kind_words(), normalize(), normalized(), patterns_do_not_overlap(), rarity_rank(), set_items_sort_between_rare_and_legendary() (+1 more)
 
 ### Community 58 - "steps"
 Cohesion: 0.06
@@ -393,12 +408,12 @@ Cohesion: 0.11
 Nodes (24): a_missing_unit_price_comes_from_the_total(), EMERALD_BLOCK, exact_formats_parse_back(), format_emeralds(), format_price(), format_price_short(), formats_prices(), LIQUID_EMERALD (+16 more)
 
 ### Community 60 - "combat.rs"
-Cohesion: 0.12
-Nodes (13): a_hit_after_the_timeout_starts_a_new_fight(), a_longer_window_keeps_older_hits(), an_earlier_time_counts_as_the_latest(), CombatTracker, DEFAULT_COMBAT_TIMEOUT_MS, DEFAULT_WINDOW_MS, dps_averages_over_the_streak_then_the_window(), healing_counts_without_starting_combat() (+5 more)
+Cohesion: 0.06
+Nodes (25): a_hit_after_the_timeout_starts_a_new_fight(), a_longer_window_keeps_older_hits(), an_earlier_time_counts_as_the_latest(), CastRecord, casts_are_counted_over_a_minute(), CombatTracker, cycles_are_whole_and_do_not_overlap(), DEFAULT_COMBAT_TIMEOUT_MS (+17 more)
 
 ### Community 61 - "editor"
-Cohesion: 0.19
-Nodes (21): a_change_of_viewport_ends_the_drag(), a_click_or_a_drag_back_changes_nothing(), a_tiny_overlay_can_still_be_moved(), assert_rect(), cancelling_a_drag_restores_the_overlay(), changing_the_anchor_keeps_the_place(), drag(), dragging_moves_and_reanchors() (+13 more)
+Cohesion: 0.15
+Nodes (23): a_change_of_viewport_ends_the_drag(), a_click_or_a_drag_back_changes_nothing(), a_tiny_overlay_can_still_be_moved(), assert_rect(), cancelling_a_drag_restores_the_overlay(), changing_the_anchor_keeps_the_place(), drag(), dragging_moves_and_reanchors() (+15 more)
 
 ### Community 62 - "profiles.rs"
 Cohesion: 0.15
@@ -413,32 +428,32 @@ Cohesion: 0.16
 Nodes (16): a_tile_the_viewport_only_touches_is_not_visible(), Camera, camera_is_centered_and_round_trips(), close(), full_hd_view_fits_the_horizon_budget(), grid(), grid_refuses_sizes_and_levels_it_cannot_halve_or_hold(), level_keeps_a_texel_for_every_pixel() (+8 more)
 
 ### Community 65 - "OverlayEditor"
-Cohesion: 0.18
-Nodes (8): clamp(), clean_length(), clean_scale(), clean_viewport(), finite_or(), OverlayEditor, OverlaySpec, resets_everything_but_custom_overlays()
+Cohesion: 0.11
+Nodes (18): Anchor, .ALL, BottomCenter, BottomLeft, BottomRight, Center, MiddleLeft, MiddleRight (+10 more)
 
 ### Community 66 - "core/containers.rs"
-Cohesion: 0.15
-Nodes (27): assert_all(), assert_generic(), classify(), content_book(), cosmetics(), crafting_stations(), glyph_menus(), guild_bank() (+19 more)
+Cohesion: 0.16
+Nodes (13): classify(), content_book(), glyph_menus(), GUILD_LOGS, INVENTORY_SCREEN, loot_chests_of_every_tier(), MARKET_REVEAL_TITLE, MARKET_TITLE (+5 more)
 
 ### Community 67 - "WorldMap"
-Cohesion: 0.09
-Nodes (25): a_click_selects_the_closest_icon_then_the_territory(), a_secondary_click_places_then_removes_a_waypoint(), hidden_layers_are_neither_drawn_nor_clicked(), Icon, IconKey, Custom, Death, Poi (+17 more)
+Cohesion: 0.12
+Nodes (15): a_secondary_click_places_then_removes_a_waypoint(), closing_ends_the_interaction_but_keeps_the_view_settings(), hidden_layers_are_neither_drawn_nor_clicked(), map(), MapPoi, MapTerritory, names(), new_places_are_searched_too() (+7 more)
 
 ### Community 68 - "RgbaImage"
 Cohesion: 0.14
 Nodes (14): Filter, Bilinear, Nearest, halving_averages_each_block_of_four(), image(), nearest_keeps_source_colors(), odd_and_single_pixel_images_resize(), overview_puts_each_child_in_its_corner() (+6 more)
 
-### Community 69 - "state.rs"
-Cohesion: 0.21
-Nodes (7): describe(), format_tracker(), Session, Character, TabList, LootrunState, RaidState
+### Community 69 - "EmeraldAmount"
+Cohesion: 0.15
+Nodes (9): compact_and_full(), EmeraldAmount, EmeraldParts, POUCH_CAPACITIES, pouch_capacity(), pouch_fill_percentage(), pouches(), scaled() (+1 more)
 
 ### Community 70 - "MapLayer"
-Cohesion: 0.11
-Nodes (15): layers_toggle_independently(), map(), MapLayer, .ALL, Banks, BossAltars, Caves, Cities (+7 more)
+Cohesion: 0.13
+Nodes (13): layers_toggle_independently(), MapLayer, .ALL, Banks, BossAltars, Caves, Cities, CustomWaypoints (+5 more)
 
 ### Community 71 - "api_v3.rs"
-Cohesion: 0.10
-Nodes (24): a_database_that_changed_is_refused(), ApiItemPage, FIRST, item_database_page_url(), ITEM_DATABASE_URL, ITEM_FIELDS, other_answers_are_not_territories(), page() (+16 more)
+Cohesion: 0.13
+Nodes (18): a_database_that_changed_is_refused(), ApiItemPage, FIRST, item_database_page_url(), ITEM_DATABASE_URL, ITEM_FIELDS, page(), page_urls_start_at_one() (+10 more)
 
 ### Community 72 - "map_tiles.rs"
 Cohesion: 0.24
@@ -448,48 +463,44 @@ Nodes (16): a_smaller_budget_applies_at_once(), a_tile_past_the_whole_budget_com
 Cohesion: 0.22
 Nodes (5): budget_counts_what_the_cache_already_holds(), TileBudget, .HORIZON, TileCache<T>, TileKey
 
-### Community 74 - "Click"
-Cohesion: 0.21
-Nodes (9): Click, Left, Right, glyph_spell(), L, R, SpellCast, started() (+1 more)
+### Community 74 - ".render"
+Cohesion: 0.25
+Nodes (6): draw_bar(), draw_grid(), draw_player(), draw_territory(), fill_on_screen(), Recorder
 
 ### Community 75 - "StyledText"
-Cohesion: 0.20
+Cohesion: 0.21
 Nodes (16): a_divider_ends_the_set_bonus(), banner(), divider(), dividers_split_the_lore_into_sections(), glyph_layout_separates_base_health_set_bonuses_and_powders(), in_font(), major_id_icon_in_its_font(), parse_styled() (+8 more)
 
 ### Community 76 - "click"
-Cohesion: 0.17
-Nodes (16): a_drag_pans_without_clicking(), a_second_button_does_not_interfere(), a_secondary_click_only_removes_custom_waypoints(), click(), closing_ends_the_interaction_but_keeps_the_view_settings(), free_waypoint_name(), MapEvent, Deselected (+8 more)
+Cohesion: 0.18
+Nodes (15): a_drag_pans_without_clicking(), a_second_button_does_not_interfere(), a_secondary_click_only_removes_custom_waypoints(), click(), free_waypoint_name(), MapEvent, Deselected, Selected (+7 more)
 
-### Community 77 - "Meter"
-Cohesion: 0.38
-Nodes (7): drained(), Meter, meter(), MeterKind, Breath, Either, Sprint
+### Community 77 - "JsonValue"
+Cohesion: 0.15
+Nodes (10): JsonValue, Array, Bool, Null, Number, Object, String, members_keep_their_order_and_the_last_duplicate_wins() (+2 more)
 
 ### Community 78 - "Config"
 Cohesion: 0.22
 Nodes (14): Config, config_path(), data_dir(), data_dir_from(), data_dir_prefers_xdg_then_home_then_temp(), DIR_NAME, FILE_NAME, load() (+6 more)
 
 ### Community 79 - "Corner"
-Cohesion: 0.18
-Nodes (13): Corner, .ALL, corner_at(), BottomLeft, BottomRight, TopLeft, TopRight, Drag (+5 more)
+Cohesion: 0.16
+Nodes (14): Corner, .ALL, corner_at(), BottomLeft, BottomRight, TopLeft, TopRight, Drag (+6 more)
 
 ### Community 81 - "chat_filter.rs"
-Cohesion: 0.18
-Nodes (17): ChatMessage, format_timestamp(), timestamps_are_the_time_of_day(), colored(), discoveries_are_reported_but_not_from_players(), format_shared_item_summary(), item(), lines_are_stamped_classified_and_filtered() (+9 more)
+Cohesion: 0.14
+Nodes (21): ChatMessage, FilterDecision, Allow, Collapse, Hide, format_timestamp(), timestamps_are_the_time_of_day(), colored() (+13 more)
 
-### Community 82 - "SpellSlot"
-Cohesion: 0.18
-Nodes (9): CastRecord, casts_are_counted_over_a_minute(), cycles_are_whole_and_do_not_overlap(), SpellComboTracker, SpellSlot, First, Fourth, Second (+1 more)
-
-### Community 83 - "Element"
-Cohesion: 0.20
-Nodes (8): Element, Air, Earth, Fire, Thunder, Water, powder_special_charges_then_counts_down(), PowderSpecialTracker
+### Community 82 - "WorldMapScreen"
+Cohesion: 0.22
+Nodes (5): drawn(), draws_the_layers_and_what_is_hovered(), MapAction, AddWaypoint, WorldMapScreen
 
 ### Community 84 - "Region"
 Cohesion: 0.14
 Nodes (11): nothing_is_visible_through_a_broken_view(), rect_excludes_its_max_edges(), Region, .ALL, Corkus, Gavel, SilentExpanse, Wynn (+3 more)
 
 ### Community 85 - ".parse"
-Cohesion: 0.14
+Cohesion: 0.15
 Nodes (10): all_terms_must_match_across_name_and_lore(), at_prefix_rarity_filter(), empty_and_whitespace_queries(), has_word(), matches_name_and_lore_case_insensitively(), multiple_rarity_filters_match_any(), rarity_matches_whole_word_only(), rarity_prefix_filter_is_case_insensitive() (+2 more)
 
 ### Community 86 - "Element"
@@ -508,25 +519,25 @@ Nodes (8): AskingPrice, break_even_is_the_lowest_price_without_a_loss(), RATES, 
 Cohesion: 0.26
 Nodes (5): history_tracks_trades_and_totals(), totals_outlive_the_oldest_trades(), TradeHistory, .CAPACITY, TradeRecord
 
-### Community 90 - ".is_empty"
-Cohesion: 0.24
-Nodes (4): Filter, ItemFilterQuery, set_items_sort_between_rare_and_legendary(), Sort
+### Community 90 - "Test"
+Cohesion: 0.14
+Nodes (15): Filter, ItemFilterQuery, parse_number(), parse_numbers(), parse_text(), Sort, Test, Any (+7 more)
 
 ### Community 91 - "TradeSide"
 Cohesion: 0.21
 Nodes (10): LoreFacts, Offer, ordinary_names_are_kept_whole(), parse_duration(), parse_integer(), parse_offer(), parse_quantity(), reads_the_players_own_trades() (+2 more)
 
 ### Community 92 - "WaypointKind"
-Cohesion: 0.12
-Nodes (12): assign(), parse_bool(), parse_code_point(), parse_float(), parse_int(), parse_string(), WaypointDraft, WaypointKind (+4 more)
-
-### Community 93 - "prefix_glyphs"
-Cohesion: 0.40
-Nodes (4): prefix_glyphs(), MajorId, split_major_id(), is_font_glyph()
-
-### Community 94 - "classify_styled"
 Cohesion: 0.24
-Nodes (13): a_prefix_after_words_is_not_one(), captured_text_that_is_not_chat_is_info(), channel_prefixes_need_their_colour(), classify_styled(), dialogue_fonts_are_npc_dialogue(), first_line(), legacy_codes_are_read_from_plain_text(), lines_without_a_prefix_are_read_by_their_words() (+5 more)
+Nodes (7): assign(), parse_bool(), parse_code_point(), parse_float(), parse_int(), parse_string(), WaypointDraft
+
+### Community 93 - ".read"
+Cohesion: 0.14
+Nodes (16): count_stars(), decode_banners(), is_requirement(), LoreFacts, MajorId, parse_combat_level(), parse_durability(), parse_fraction() (+8 more)
+
+### Community 94 - "assert_all"
+Cohesion: 0.34
+Nodes (14): assert_all(), assert_generic(), cosmetics(), crafting_stations(), guild_bank(), guild_menus(), menu(), menus_named_in_words() (+6 more)
 
 ### Community 95 - "EquipSlot"
 Cohesion: 0.18
@@ -536,33 +547,37 @@ Nodes (9): EquipSlot, Boots, Bracelet, Chestplate, Helmet, Leggings, Necklace, R
 Cohesion: 0.23
 Nodes (4): texels_and_world_positions_round_trip(), TileGrid, .MAX_LEVEL, .MAX_TILE_SIZE
 
-### Community 97 - "Anchor"
-Cohesion: 0.15
-Nodes (11): Anchor, .ALL, BottomCenter, BottomLeft, BottomRight, Center, MiddleLeft, MiddleRight (+3 more)
-
 ### Community 98 - "Key"
 Cohesion: 0.15
 Nodes (13): Key, Kind, Level, Name, Overall, Powders, PowderSlots, Rarity (+5 more)
 
 ### Community 99 - "RecipientType"
 Cohesion: 0.14
-Nodes (14): is_rank_badges(), prefix_recipient(), RecipientType, Combat, Global, Guild, Info, Local (+6 more)
+Nodes (13): RecipientType, Combat, Global, Guild, Info, Local, Loot, NpcDialogue (+5 more)
 
-### Community 100 - "CharacterClass"
-Cohesion: 0.18
-Nodes (9): archer_sequences_are_inverted(), sequence(), standard_class_sequences(), CharacterClass, Archer, Assassin, Mage, Shaman (+1 more)
+### Community 100 - "Profession"
+Cohesion: 0.15
+Nodes (13): Profession, Alchemism, Armouring, Cooking, Farming, Fishing, Jeweling, Mining (+5 more)
 
-### Community 101 - "clean"
-Cohesion: 0.27
-Nodes (10): a_dangling_code_is_dropped(), clean(), clean_drops_glyphs_and_collapses_spaces(), DUMP, lore(), ordinary_unicode_survives(), removes_legacy_and_hex_codes(), sidebar() (+2 more)
+### Community 101 - "draw_slot"
+Cohesion: 0.25
+Nodes (6): bar_is_above_the_panel_and_inside_the_window(), bar_rect(), border_shows_errors_until_they_are_fixed(), draw_slot(), is_locked(), only_real_slots_are_locked()
 
 ### Community 102 - "TradeStatus"
-Cohesion: 0.22
-Nodes (9): TradeStatus, Active, Expired, Fulfilled, Sold, finished_listings_have_a_status_badge(), ListingStatuses, remembered_listings_are_bounded() (+1 more)
+Cohesion: 0.20
+Nodes (10): TradeStatus, Active, Expired, Fulfilled, Sold, finished_listings_have_a_status_badge(), ListingStatuses, remembered_listings_are_bounded() (+2 more)
 
-### Community 104 - "SpellQueue"
-Cohesion: 0.33
-Nodes (6): SpellQueue, macro_keys(), on_key(), pressed_slot(), slot_of(), tick()
+### Community 103 - ".render_plan"
+Cohesion: 0.11
+Nodes (15): a_click_selects_the_closest_icon_then_the_territory(), Icon, IconKey, Custom, Death, Poi, Quest, MapTarget (+7 more)
+
+### Community 104 - "1. Models — Items & Gear"
+Cohesion: 0.22
+Nodes (9): 1.1 Pipeline d'annotation, 1.2 Hiérarchie, 1.3 GearInfo (statique) et GearInstance (exemplaire), 1.4 Stats, rolls, étoiles (`models.stats`), 1.5 Encodage d'items (partage chat), 1.6 Autres models « items », 1.7 Conteneurs (`models.containers`), 1.8 Trade Market (`models.trademarket`) (+1 more)
+
+### Community 105 - "parse_territories"
+Cohesion: 0.29
+Nodes (6): other_answers_are_not_territories(), parse_territories(), reads_territories(), Territory, TerritoryGuild, TerritoryResource
 
 ### Community 106 - "3. PUA, fontes et glyphes"
 Cohesion: 0.20
@@ -573,12 +588,12 @@ Cohesion: 0.20
 Nodes (10): 4.1 Réseau, paquets, connexion, 4.2 HUD, 4.3 Écrans et conteneurs, 4.4 Infobulles et items, 4.5 Entrées et actions, 4.6 Chat, 4.7 Monde, entités, rendu 3D, 4.8 Démarrage et accesseurs (+2 more)
 
 ### Community 108 - "check"
-Cohesion: 0.17
-Nodes (13): a_clock_set_back_forgets(), a_zero_window_never_collapses(), blank_lines_always_pass(), ChatFilter, check(), FilterDecision, Allow, Collapse (+5 more)
+Cohesion: 0.14
+Nodes (17): a_clock_set_back_forgets(), a_zero_window_never_collapses(), blank_lines_always_pass(), ChatChannel, Combat, General, Guild, Loot (+9 more)
 
-### Community 109 - "ChatTab"
-Cohesion: 0.22
-Nodes (8): ChatTab, All, Guild, LootCombat, Party, System, Whispers, tabs_show_their_types()
+### Community 109 - "Shared"
+Cohesion: 0.12
+Nodes (15): ChatTab, All, Guild, LootCombat, Party, System, Whispers, chat_tabs() (+7 more)
 
 ### Community 110 - ".from_title"
 Cohesion: 0.22
@@ -593,40 +608,56 @@ Cohesion: 0.50
 Nodes (3): saves_presets_by_name(), TradeFilterPreset, TradeFilterPresets
 
 ### Community 113 - "MapInput"
-Cohesion: 0.36
-Nodes (5): diagonal_and_combined_pans_are_not_faster(), held_zoom_keeps_the_center(), MapInput, MapKeys, sticks_have_a_dead_zone()
+Cohesion: 0.26
+Nodes (6): a_closed_map_ignores_input(), diagonal_and_combined_pans_are_not_faster(), MapInput, MapKeys, scrolling_zooms_at_the_cursor(), sticks_have_a_dead_zone()
+
+### Community 114 - "Element"
+Cohesion: 0.25
+Nodes (8): Element, Air, .ALL, Earth, Fire, Thunder, Water, Powder
 
 ### Community 115 - "StatUnit"
-Cohesion: 0.17
-Nodes (15): UNITS, count_stars(), parse_leading_value(), parse_trailing_value(), split_number(), split_value(), StatUnit, Per3s (+7 more)
+Cohesion: 0.20
+Nodes (10): Identification, UNITS, StatUnit, Per3s, Per4s, Per5s, Percent, Raw (+2 more)
 
 ### Community 116 - "Section"
 Cohesion: 0.33
 Nodes (6): Section, Features, Hud, Inventory, Other, Waypoint
 
-### Community 122 - "Direction"
+### Community 117 - "WaypointKind"
+Cohesion: 0.25
+Nodes (5): WaypointKind, Custom, Death, Poi, Quest
+
+### Community 119 - "3. `services/itemfilter` — recherche d'items"
 Cohesion: 0.40
-Nodes (5): Direction, Down, Left, Right, Up
+Nodes (5): 3.1 Grammaire, 3.2 Logique, 3.3 Types de filtres (ordre d'essai par type de valeur), 3.4 Stat providers (nom = classe sans `StatProvider`, en lowerCamel), 3. `services/itemfilter` — recherche d'items
+
+### Community 122 - "7. Sources de données externes"
+Cohesion: 0.40
+Nodes (5): 7.1 Wynncraft (API v3 officielle), 7.2 Athena (`https://athena.wynntils.com`), 7.3 Données statiques (`https://cdn.wynntils.com/static/`), 7.4 Autres, 7. Sources de données externes
+
+### Community 124 - "RollGauge"
+Cohesion: 0.40
+Nodes (3): gauges(), RollGauge, .STAGES
 
 ## Knowledge Gaps
-- **272 isolated node(s):** `Offline`, `Unidentified`, `Bar`, `Left`, `Right` (+267 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 812 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **7 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **284 isolated node(s):** `Status`, `ToggleHud`, `Dump`, `LockHeld`, `SearchClear` (+279 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 861 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **8 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `enrich()` connect `tooltips.rs` to `lib.rs`, `04 — Second avis architecture & analyse d'écarts (Wynntils Java ↔ Wynntils Horizon)`, `ItemDatabase`?**
-  _High betweenness centrality (0.113) - this node is a cross-community bridge._
-- **What connects `Offline`, `Unidentified`, `Bar` to the rest of the system?**
-  _272 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Why does `clean()` connect `sidebar.rs` to `actionbar.rs`, `trackers.rs`, `items.rs`, `core/styled_text.rs`, `tab_list.rs`, `tooltips.rs`, `territories.rs`, `quests.rs`, `chat.rs`, `trade_market.rs`, `search.rs`, `chat_filter.rs`?**
+  _High betweenness centrality (0.081) - this node is a cross-community bridge._
+- **What connects `Status`, `ToggleHud`, `Dump` to the rest of the system?**
+  _284 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `actionbar.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.08116883116883117 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.06542443064182195 - nodes in this community are weakly interconnected._
+- **Why does `enrich()` connect `tooltips.rs` to `lib.rs`, `04 — Second avis architecture & analyse d'écarts (Wynntils Java ↔ Wynntils Horizon)`?**
+  _High betweenness centrality (0.066) - this node is a cross-community bridge._
+- **Should `WynnState` be split into smaller, more focused modules?**
+  _Cohesion score 0.10884353741496598 - nodes in this community are weakly interconnected._
 - **Why does `2. Écarts concrets dans `/home/dev/wynntils-horizon`` connect `04 — Second avis architecture & analyse d'écarts (Wynntils Java ↔ Wynntils Horizon)` to `tooltips.rs`?**
-  _High betweenness centrality (0.113) - this node is a cross-community bridge._
+  _High betweenness centrality (0.065) - this node is a cross-community bridge._
 - **Should `hud.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.07540983606557378 - nodes in this community are weakly interconnected._
-- **Why does `04 — Second avis architecture & analyse d'écarts (Wynntils Java ↔ Wynntils Horizon)` connect `04 — Second avis architecture & analyse d'écarts (Wynntils Java ↔ Wynntils Horizon)` to `1. Invariants de conception de Wynntils Java (Artemis)`?**
-  _High betweenness centrality (0.113) - this node is a cross-community bridge._
-- **Should `lib.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.07704918032786885 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.07344632768361582 - nodes in this community are weakly interconnected._
