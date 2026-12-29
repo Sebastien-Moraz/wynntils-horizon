@@ -6,6 +6,7 @@ pub mod config;
 pub mod containers;
 pub mod dump;
 pub mod item_cache;
+pub mod item_weights;
 pub mod items;
 pub mod json;
 pub mod lootrun;
