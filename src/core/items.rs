@@ -637,7 +637,7 @@ fn emerald_pouch_kind(name: &str) -> Option<ItemKind> {
 }
 
 /// Reads a tier written in Roman or Arabic numerals.
-fn parse_tier(text: &str) -> Option<u8> {
+pub(crate) fn parse_tier(text: &str) -> Option<u8> {
     (1..)
         .zip(ROMAN)
         .find_map(|(tier, roman)| (roman == text).then_some(tier))

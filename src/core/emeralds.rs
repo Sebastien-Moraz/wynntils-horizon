@@ -5,6 +5,9 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use super::items::parse_tier;
+use super::text_strip::clean;
+
 /// Emeralds in an Emerald Block.
 pub const EMERALDS_PER_EB: u64 = 64;
 /// Emeralds in a Liquid Emerald.
@@ -224,6 +227,34 @@ pub fn pouch_capacity(tier: u8) -> Option<EmeraldAmount> {
 pub fn pouch_fill_percentage(tier: u8, held: EmeraldAmount) -> Option<f64> {
     let capacity = pouch_capacity(tier)?;
     Some((held.0 as f64 / capacity.0 as f64 * 100.0).min(100.0))
+}
+
+/// Reads an Emerald Pouch's tier and contents from its name and lore. A pouch without an amount
+/// line, such as an empty one or a Trade Market listing, holds nothing.
+pub fn parse_emerald_pouch(name: &str, lore: &[String]) -> Option<(u8, EmeraldAmount)> {
+    let name = clean(name);
+    let tier = name
+        .strip_prefix("Emerald Pouch [Tier ")?
+        .strip_suffix(']')?;
+    let tier = parse_tier(tier)?;
+    pouch_capacity(tier)?;
+    let held = lore.iter().find_map(|line| pouch_amount(&clean(line)));
+    Some((tier, held.unwrap_or_default()))
+}
+
+/// Reads a cleaned lore line starting with an amount, such as `12 345² (3le 0eb 57e)`.
+fn pouch_amount(line: &str) -> Option<EmeraldAmount> {
+    let end = line.find(|c: char| !(c.is_ascii_digit() || c == ',' || c == ' '))?;
+    let (number, unit) = line.split_at(end);
+    let is_unit = ["²", "e", "Emeralds"].iter().any(|symbol| {
+        unit.strip_prefix(symbol)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    });
+    if !is_unit {
+        return None;
+    }
+    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+    digits.parse().ok().map(EmeraldAmount)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -563,5 +594,41 @@ mod tests {
         tracker.record(EMERALDS, 1, secs(900));
         assert_eq!(tracker.total(EMERALDS), 2);
         assert_eq!(tracker.recent.len(), 1);
+    }
+
+    fn pouch(name: &str, lore: &[&str]) -> Option<(u8, u64)> {
+        let lore: Vec<String> = lore.iter().map(|&line| line.to_owned()).collect();
+        parse_emerald_pouch(name, &lore).map(|(tier, held)| (tier, held.0))
+    }
+
+    #[test]
+    fn reads_emerald_pouches() {
+        let name = "§aEmerald Pouch §2[Tier 8]";
+        for (line, held) in [
+            ("§6§l12,345²", 12_345),
+            ("§6§l12 345² §7(3le 0eb 57e)", 12_345),
+            ("§6§l12\u{00A0}345\u{00B2}", 12_345),
+            ("12,345e", 12_345),
+            ("64 Emeralds", 64),
+        ] {
+            assert_eq!(pouch(name, &[line]), Some((8, held)), "{line}");
+        }
+        assert_eq!(pouch(name, &["", "§6§l7²"]), Some((8, 7)));
+        assert_eq!(pouch("Emerald Pouch [Tier 10]", &[]), Some((10, 0)));
+        assert_eq!(pouch(name, &["§7Holds up to 64² of money"]), Some((8, 0)));
+        assert_eq!(pouch(name, &["3 entries"]), Some((8, 0)));
+    }
+
+    #[test]
+    fn refuses_what_is_not_an_emerald_pouch() {
+        for name in [
+            "Emerald Pouch",
+            "Emerald Pouch [Tier 0]",
+            "Emerald Pouch [Tier 11]",
+            "Ingredient Pouch",
+            "§aEmerald",
+        ] {
+            assert_eq!(pouch(name, &["12²"]), None, "{name}");
+        }
     }
 }

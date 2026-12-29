@@ -19,6 +19,10 @@ const RIGHT_BUTTON: i32 = 1;
 const BAR_HEIGHT: f32 = 14.0;
 /// How close the mouse must be to an icon to hover it, in pixels.
 const ICON_REACH: f64 = 8.0;
+/// Height of a line of text, in pixels.
+const LABEL_HEIGHT: f32 = 9.0;
+/// Room kept around a label; half of the least gap between two.
+const LABEL_PADDING: f32 = 1.0;
 /// Side of the grid's tiles at its finest level, in blocks.
 const TILE_SIZE: u32 = 256;
 const TILE_LEVELS: u8 = 6;
@@ -125,6 +129,7 @@ impl WorldMapScreen {
 
         let mouse = [f64::from(mouse[0]), f64::from(mouse[1])];
         let mut hovered: Option<(f64, &Waypoint)> = None;
+        let mut labels: Vec<(&Waypoint, [f32; 2])> = Vec::new();
         for waypoint in self.shown_waypoints(waypoints) {
             let (x, y) =
                 camera.world_to_screen(f64::from(waypoint.x) + 0.5, f64::from(waypoint.z) + 0.5);
@@ -139,8 +144,9 @@ impl WorldMapScreen {
             }
             draw.fill([x - 3.0, y - 3.0, 6.0, 6.0], OUTLINE);
             draw.fill([x - 2.0, y - 2.0, 4.0, 4.0], waypoint.color);
-            draw.text(&waypoint.name, [x + 5.0, y - 4.0], waypoint.color, true);
+            labels.push((waypoint, [x + 5.0, y - 4.0]));
         }
+        draw_labels(draw, labels, hovered.map(|(_, waypoint)| waypoint));
 
         if let Some(([x, _, z], yaw)) = player {
             let (x, y) = camera.world_to_screen(x, z);
@@ -287,6 +293,43 @@ impl WorldMapScreen {
                 .filter(move |wp| custom && wp.enabled && wp.kind != WaypointKind::Poi),
         )
     }
+}
+
+/// Writes the markers' names, leaving out those that would cover one already written. The hovered
+/// marker goes first, then the player's waypoints, then the built-in places.
+fn draw_labels(
+    draw: &mut dyn DrawContext,
+    mut labels: Vec<(&Waypoint, [f32; 2])>,
+    hovered: Option<&Waypoint>,
+) {
+    labels.sort_by_key(|&(waypoint, _)| {
+        if hovered.is_some_and(|hovered| std::ptr::eq(hovered, waypoint)) {
+            0
+        } else if waypoint.kind != WaypointKind::Poi {
+            1
+        } else {
+            2
+        }
+    });
+    let mut placed: Vec<[f32; 4]> = Vec::new();
+    for (waypoint, [x, y]) in labels {
+        let rect = [
+            x - LABEL_PADDING,
+            y - LABEL_PADDING,
+            draw.text_width(&waypoint.name) + 2.0 * LABEL_PADDING,
+            LABEL_HEIGHT + 2.0 * LABEL_PADDING,
+        ];
+        if placed.iter().any(|&other| overlaps(rect, other)) {
+            continue;
+        }
+        placed.push(rect);
+        draw.text(&waypoint.name, [x, y], waypoint.color, true);
+    }
+}
+
+/// Whether two `[x, y, width, height]` rectangles share any area.
+fn overlaps([ax, ay, aw, ah]: [f32; 4], [bx, by, bw, bh]: [f32; 4]) -> bool {
+    ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah
 }
 
 /// Lines along the edges of the map tiles of the level that suits the zoom.
@@ -594,5 +637,41 @@ mod tests {
         let frame = drawn(&map, MIDDLE, &waypoints);
         assert!(frame.has("Home"));
         assert!(!frame.has("Ragni"));
+    }
+
+    #[test]
+    fn overlapping_labels_are_left_out() {
+        let mut map = opened();
+        map.key_pressed("key.keyboard.p", None);
+        let at = |name: &str, x, z| Waypoint::new(name, x, 70, z, WaypointKind::Custom);
+        // Half a pixel per block: the first two are 2 pixels apart, the third far off.
+        let waypoints = [
+            at("First", -700, -1600),
+            at("Second", -696, -1600),
+            at("Distant", -900, -1500),
+        ];
+        let frame = drawn(&map, [20.0, 100.0], &waypoints);
+        assert!(frame.has("First"));
+        assert!(!frame.has("Second"));
+        assert!(frame.has("Distant"));
+        // Each still has its marker.
+        let markers = frame.fills.iter().filter(|fill| fill.0[2] == 4.0).count();
+        assert_eq!(markers, waypoints.len());
+        // The hovered one is named before the others.
+        let frame = drawn(&map, [452.0, 300.0], &waypoints);
+        assert!(frame.texts.iter().any(|text| text == "Second"));
+        assert!(!frame.texts.iter().any(|text| text == "First"));
+    }
+
+    #[test]
+    fn waypoints_are_named_before_built_in_places() {
+        let map = opened();
+        let poi = &map.pois[0];
+        let own = [Waypoint::new("Own", poi.x, 70, poi.z, WaypointKind::Custom)];
+        let mut at_poi = map.clone();
+        at_poi.open_at(Some([f64::from(poi.x), 70.0, f64::from(poi.z)]));
+        let frame = drawn(&at_poi, [20.0, 100.0], &own);
+        assert!(frame.texts.iter().any(|text| text == "Own"));
+        assert!(!frame.texts.contains(&poi.name));
     }
 }

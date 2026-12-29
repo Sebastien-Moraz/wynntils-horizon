@@ -25,7 +25,7 @@ use crate::core::chat::{ChatFilter, ChatTab, FilterDecision};
 use crate::core::chest_tracker::ChestStats;
 use crate::core::combat::CombatTracker;
 use crate::core::config::Config;
-use crate::core::emeralds::{EmeraldAmount, RateKind, SessionRateTracker};
+use crate::core::emeralds::{EmeraldAmount, RateKind, SessionRateTracker, parse_emerald_pouch};
 use crate::core::item_cache::ItemCache;
 use crate::core::lootrun::LootrunPath;
 use crate::core::profiles::{ProfileOverrides, ProfileStore};
@@ -232,7 +232,14 @@ impl Shared {
                 .flatten()
                 .filter_map(|stack| {
                     let name = stack.display_name_plain(host)?;
-                    let value = commands::emerald_value(&stack.item().id(host), &name);
+                    let mut value = commands::emerald_value(&stack.item().id(host), &name);
+                    // Lore is only read for pouches.
+                    if name.contains("Pouch") {
+                        let lore: Vec<String> = stack.lore(host).iter().map(Text::plain).collect();
+                        if let Some((_, held)) = parse_emerald_pouch(&name, &lore) {
+                            value = held.0;
+                        }
+                    }
                     Some(value.saturating_mul(u64::from(stack.count())))
                 })
                 .fold(0, u64::saturating_add)

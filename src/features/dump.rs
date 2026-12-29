@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use mod_api::{ClientHost, Hand, ItemStack, Text};
 
-use crate::core::dump::{self, DumpSnapshot, DumpText, HeldItemDump};
+use crate::core::dump::{self, DumpSnapshot, DumpText, HeldItemDump, InventorySlotDump};
 use crate::core::state::WynnState;
 use crate::features::styled_text::from_mod_text;
 
@@ -65,6 +65,14 @@ pub fn capture(
         .local_held_stack(Hand::Main)
         .map(|stack| held_item_dump(host, &stack));
 
+    let inventory = host
+        .local_inventory()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, stack)| Some(inventory_slot_dump(host, slot, stack.as_ref()?)))
+        .collect();
+
     DumpSnapshot {
         timestamp_secs,
         server_address,
@@ -80,6 +88,7 @@ pub fn capture(
         tab_entries,
         boss_bars,
         held_item,
+        inventory,
         parsed_status: state.status(),
     }
 }
@@ -100,6 +109,16 @@ fn held_item_dump(host: &dyn ClientHost, stack: &ItemStack) -> HeldItemDump {
         count: stack.count(),
         name,
         lore,
+    }
+}
+
+fn inventory_slot_dump(host: &dyn ClientHost, slot: usize, stack: &ItemStack) -> InventorySlotDump {
+    InventorySlotDump {
+        slot,
+        id: stack.item().id(host),
+        count: stack.count(),
+        name: stack.display_name_plain(host),
+        first_lore: stack.lore(host).first().map(Text::plain),
     }
 }
 

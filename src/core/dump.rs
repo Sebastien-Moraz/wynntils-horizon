@@ -30,6 +30,8 @@ pub struct DumpSnapshot {
     pub tab_entries: Vec<String>,
     pub boss_bars: Vec<DumpText>,
     pub held_item: Option<HeldItemDump>,
+    /// The non-empty inventory slots.
+    pub inventory: Vec<InventorySlotDump>,
     pub parsed_status: Vec<String>,
 }
 
@@ -40,6 +42,16 @@ pub struct HeldItemDump {
     pub count: u32,
     pub name: Option<DumpText>,
     pub lore: Vec<DumpText>,
+}
+
+/// One non-empty inventory slot, listed compactly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InventorySlotDump {
+    pub slot: usize,
+    pub id: String,
+    pub count: u32,
+    pub name: Option<String>,
+    pub first_lore: Option<String>,
 }
 
 /// Formats `raw` as a double-quoted Rust string literal with every non-ASCII or control
@@ -143,6 +155,26 @@ pub fn render(snapshot: &DumpSnapshot) -> String {
             write_optional_styled(&mut out, "name", item.name.as_ref());
             write_list(&mut out, "lore", &item.lore, write_styled_entry);
         }
+    }
+
+    let _ = writeln!(
+        out,
+        "\n=== INVENTORY ({} non-empty slots) ===",
+        snapshot.inventory.len()
+    );
+    for slot in &snapshot.inventory {
+        let name = slot.name.as_deref().map(clean).unwrap_or_default();
+        let name = if name.is_empty() { "<none>" } else { &name };
+        let _ = write!(
+            out,
+            "slot {}: {} x{} | {name}",
+            slot.slot, slot.id, slot.count
+        );
+        let lore = slot.first_lore.as_deref().map(clean).unwrap_or_default();
+        if !lore.is_empty() {
+            let _ = write!(out, " | {lore}");
+        }
+        out.push('\n');
     }
 
     out
@@ -279,6 +311,21 @@ mod tests {
                 name: Some(text("§5Warp")),
                 lore: vec![divider],
             }),
+            inventory: vec![
+                InventorySlotDump {
+                    slot: 0,
+                    id: "minecraft:diamond_axe".into(),
+                    count: 1,
+                    name: Some("§aEmerald Pouch §2[Tier 8]".into()),
+                    first_lore: Some("§6§l12,345²".into()),
+                },
+                InventorySlotDump {
+                    slot: 9,
+                    id: "minecraft:stone".into(),
+                    count: 64,
+                    ..InventorySlotDump::default()
+                },
+            ],
             parsed_status: vec!["On Wynncraft (play.wynncraft.com)".into()],
         };
 
@@ -290,6 +337,12 @@ mod tests {
         assert!(report.contains("clean: ❤ 100/200"));
         assert!(report.contains("id: minecraft:diamond_shovel (count: 1)"));
         assert!(report.contains("Global [WC12]"));
+        assert!(report.contains("=== INVENTORY (2 non-empty slots) ===\n"));
+        assert!(
+            report
+                .contains("slot 0: minecraft:diamond_axe x1 | Emerald Pouch [Tier 8] | 12,345²\n")
+        );
+        assert!(report.contains("slot 9: minecraft:stone x64 | <none>\n"));
         for runs in [
             r##"{#FF5555}"\u{2764} 100/200 \u{E010}""##,
             r##"{}"Wynncraft""##,
@@ -314,6 +367,7 @@ mod tests {
         assert!(report.contains("lines: []"));
         assert!(report.contains("entries: []"));
         assert!(report.contains("(empty)"));
+        assert!(report.contains("=== INVENTORY (0 non-empty slots) ==="));
         assert_eq!(
             summary(&snapshot),
             "actionbar=no, sidebar=0 lines, tab=0 entries, boss_bars=0, held=none"
