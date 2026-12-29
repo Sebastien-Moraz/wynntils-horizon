@@ -18,6 +18,7 @@ use crate::core::rolls::{
 };
 use crate::core::search::SearchBox;
 use crate::features::config_store::data_dir;
+use crate::features::ui_theme;
 
 /// The file [`crate::features::api_sync`] caches the item database in.
 const CACHE_FILE: &str = "items_cache.json";
@@ -421,14 +422,11 @@ const LINE_HEIGHT: f32 = 10.0;
 /// Rows a wheel notch scrolls.
 const WHEEL_ROWS: f64 = 3.0;
 
-const CANVAS: u32 = 0xF010_141C;
-const BAR: u32 = 0xD000_0000;
-const PANEL: u32 = 0x8000_0000;
-const OUTLINE: u32 = 0xFF00_0000;
-const SELECTED: u32 = 0x40FF_FFFF;
-const TEXT: u32 = 0xFFFF_FFFF;
-const DIMMED: u32 = 0xFF80_8080;
-const HIGHLIGHT: u32 = 0xFFFF_D700;
+const SELECTED: u32 = 0x60D9_A441;
+const HOVERED: u32 = ui_theme::HIGHLIGHT;
+const TEXT: u32 = ui_theme::TEXT_PRIMARY;
+const DIMMED: u32 = ui_theme::TEXT_MUTED;
+const HIGHLIGHT: u32 = ui_theme::TEXT_GOLD;
 const OPAQUE: u32 = 0xFF00_0000;
 
 const LEGEND: &str =
@@ -491,41 +489,45 @@ impl ItemGuideScreen {
         !self.entries.is_empty()
     }
 
+    /// [`draw_at`](Self::draw_at) without a pointer: nothing is shown as hovered.
     pub fn draw(&self, draw: &mut dyn DrawContext) {
+        self.draw_at(draw, [-1.0, -1.0]);
+    }
+
+    /// `mouse` is in GUI pixels, as `ScreenView::mouse`.
+    pub fn draw_at(&self, draw: &mut dyn DrawContext, mouse: [f32; 2]) {
         let size = draw.size();
         self.viewport.set(size);
-        draw.fill([0.0, 0.0, size[0], size[1]], CANVAS);
-        draw.fill([0.0, 0.0, size[0], BAR_HEIGHT], BAR);
+        draw.fill([0.0, 0.0, size[0], size[1]], ui_theme::BG_DARK);
+        ui_theme::draw_ornate_panel(draw, [0.0, 0.0, size[0], size[1]]);
         let title = format!(
             "Item Guide - {} of {} items",
             self.visible.len(),
             self.entries.len()
         );
-        draw.text(&title, [4.0, 3.0], TEXT, true);
-        draw.fill([0.0, size[1] - BAR_HEIGHT, size[0], BAR_HEIGHT], BAR);
-        draw_clipped(
-            draw,
-            LEGEND,
-            [4.0, size[1] - BAR_HEIGHT + 3.0],
-            size[0] - 8.0,
-            TEXT,
-        );
+        let bar = [2.0, 2.0, size[0] - 4.0, BAR_HEIGHT - 2.0];
+        ui_theme::draw_header_bar(draw, bar, &title);
+        draw_footer(draw, size, LEGEND);
 
         self.draw_search(draw);
         for (filter, rect) in rarity_chips() {
-            draw_chip(draw, rect, filter.label(), filter == self.rarity);
+            let hovered = contains(rect, mouse);
+            ui_theme::draw_toggle_pill(draw, rect, filter.label(), filter == self.rarity, hovered);
         }
         for (filter, rect) in category_chips() {
-            draw_chip(draw, rect, filter.label(), filter == self.category);
+            let hovered = contains(rect, mouse);
+            let on = filter == self.category;
+            ui_theme::draw_toggle_pill(draw, rect, filter.label(), on, hovered);
         }
-        self.draw_list(draw, size);
+        self.draw_list(draw, size, mouse);
         self.draw_details(draw, size);
     }
 
     fn draw_search(&self, draw: &mut dyn DrawContext) {
         let [x, y, width, height] = SEARCH_RECT;
-        draw.fill([x - 1.0, y - 1.0, width + 2.0, height + 2.0], HIGHLIGHT);
-        draw.fill(SEARCH_RECT, OUTLINE);
+        let frame = [x - 1.0, y - 1.0, width + 2.0, height + 2.0];
+        draw.fill(SEARCH_RECT, ui_theme::BG_TROUGH);
+        ui_theme::draw_outline(draw, frame, ui_theme::BORDER_GOLD);
         let text = self.search.text();
         // The end of a long text is what shows, where it is typed.
         let mut shown = text;
@@ -545,9 +547,9 @@ impl ItemGuideScreen {
         draw.fill([x + 3.0 + caret, y + 2.0, 1.0, height - 4.0], TEXT);
     }
 
-    fn draw_list(&self, draw: &mut dyn DrawContext, size: [f32; 2]) {
+    fn draw_list(&self, draw: &mut dyn DrawContext, size: [f32; 2], mouse: [f32; 2]) {
         let [x, y, width, height] = list_rect(size);
-        draw.fill([x, y, width, height], PANEL);
+        draw_panel(draw, [x, y, width, height]);
         if self.visible.is_empty() {
             let message = if self.entries.is_empty() {
                 "Item database not loaded"
@@ -562,18 +564,17 @@ impl ItemGuideScreen {
         let shown = self.visible.iter().enumerate().skip(start).take(rows(size));
         for (row, (position, &index)) in shown.enumerate() {
             let top = y + row as f32 * ROW_HEIGHT;
-            if position == self.selected {
-                draw.fill([x, top, width, ROW_HEIGHT], SELECTED);
-            }
+            let rect = [x, top, width, ROW_HEIGHT];
+            draw_row(draw, rect, position == self.selected, contains(rect, mouse));
             let entry = &self.entries[index];
-            let at = [x + 3.0, top + 2.0];
-            draw_clipped(draw, &entry.name, at, width - 6.0, entry.color());
+            let at = [x + 4.0, top + 2.0];
+            draw_clipped(draw, &entry.name, at, width - 7.0, entry.color());
         }
     }
 
     fn draw_details(&self, draw: &mut dyn DrawContext, size: [f32; 2]) {
         let [x, y, width, height] = detail_rect(size);
-        draw.fill([x, y, width, height], PANEL);
+        draw_panel(draw, [x, y, width, height]);
         let Some(entry) = self.selected_entry() else {
             return;
         };
@@ -582,6 +583,11 @@ impl ItemGuideScreen {
         let shown = lines.iter().skip(start).take(detail_rows(size));
         for (row, (line, color)) in shown.enumerate() {
             let at = [x + 4.0, y + 3.0 + row as f32 * LINE_HEIGHT];
+            // An empty line sets a section apart.
+            if line.is_empty() {
+                ui_theme::draw_divider(draw, [at[0], at[1] + 4.0], (width - 8.0).max(0.0));
+                continue;
+            }
             draw_clipped(draw, line, at, width - 8.0, *color);
         }
     }
@@ -732,7 +738,7 @@ impl ItemGuideScreen {
 }
 
 fn list_rect([width, height]: [f32; 2]) -> [f32; 4] {
-    let left = (width * 0.4).min(220.0);
+    let left = (width * 0.4).min(220.0).floor();
     let tall = (height - PANELS_TOP - BAR_HEIGHT - 2.0).max(0.0);
     [4.0, PANELS_TOP, left, tall]
 }
@@ -779,11 +785,33 @@ fn category_chips() -> impl Iterator<Item = (CategoryFilter, [f32; 4])> {
     chip_row(&CategoryFilter::ALL, CATEGORY_TOP, CategoryFilter::label)
 }
 
-fn draw_chip(draw: &mut dyn DrawContext, rect: [f32; 4], label: &str, on: bool) {
-    let [x, y, width, _] = rect;
-    draw.fill(rect, if on { SELECTED } else { BAR });
-    let at = [x + (width - draw.text_width(label)) / 2.0, y + 3.0];
-    draw.text(label, at, if on { HIGHLIGHT } else { DIMMED }, true);
+/// The keys, along the bottom of the screen, shrunk where they don't fit.
+fn draw_footer(draw: &mut dyn DrawContext, [width, height]: [f32; 2], text: &str) {
+    let top = height - BAR_HEIGHT;
+    let bar = [2.0, top, width - 4.0, BAR_HEIGHT - 2.0];
+    draw.fill(bar, ui_theme::BG_HEADER);
+    ui_theme::draw_divider(draw, [2.0, top], width - 4.0);
+    let scale = ((width - 12.0) / draw.text_width(text).max(1.0)).clamp(0.0, 1.0);
+    let at = [
+        6.0,
+        top + 2.0 + (ui_theme::TEXT_HEIGHT * (1.0 - scale) / 2.0).floor(),
+    ];
+    draw.text_scaled(text, at, DIMMED, true, scale);
+}
+
+/// The card of a panel. Its frame is around `rect`, so that the content has all of it.
+fn draw_panel(draw: &mut dyn DrawContext, [x, y, width, height]: [f32; 4]) {
+    ui_theme::draw_card(draw, [x - 2.0, y - 2.0, width + 4.0, height + 4.0]);
+}
+
+/// What tells a list's selected row, and the one under the pointer, from the others.
+fn draw_row(draw: &mut dyn DrawContext, rect: [f32; 4], selected: bool, hovered: bool) {
+    if selected {
+        draw.fill(rect, SELECTED);
+        draw.fill([rect[0], rect[1], 2.0, rect[3]], ui_theme::BORDER_GOLD);
+    } else if hovered {
+        draw.fill(rect, HOVERED);
+    }
 }
 
 /// Text cut at its end to fit in `width`.
@@ -826,6 +854,7 @@ mod tests {
     /// Keeps what was drawn; every character is 6 pixels wide.
     #[derive(Default)]
     struct Recorder {
+        fills: Vec<([f32; 4], u32)>,
         texts: Vec<String>,
     }
 
@@ -833,7 +862,9 @@ mod tests {
         fn size(&self) -> [f32; 2] {
             VIEW
         }
-        fn fill(&mut self, _: [f32; 4], _: u32) {}
+        fn fill(&mut self, rect: [f32; 4], argb: u32) {
+            self.fills.push((rect, argb));
+        }
         fn text(&mut self, text: &str, _: [f32; 2], _: u32, _: bool) {
             self.texts.push(text.to_owned());
         }
@@ -1075,6 +1106,33 @@ mod tests {
         guide.mouse_scrolled([400.0, 90.0], -1000.0, small);
         let lines = guide.selected_entry().unwrap().details().len();
         assert_eq!(guide.detail_scroll, lines - detail_rows(small));
+    }
+
+    #[test]
+    fn rows_and_chips_show_the_pointer_and_stay_on_screen() {
+        let guide = many(100);
+        let paint = |mouse| {
+            let mut drawn = Recorder::default();
+            guide.draw_at(&mut drawn, mouse);
+            drawn.fills
+        };
+        let mut idle = Recorder::default();
+        guide.draw(&mut idle);
+        let [x, y, width, height] = list_rect(VIEW);
+        let row = [x, y + ROW_HEIGHT, width, ROW_HEIGHT];
+        assert!(!idle.fills.contains(&(row, HOVERED)));
+        assert!(paint([x + 5.0, row[1] + 5.0]).contains(&(row, HOVERED)));
+        let (_, chip) = rarity_chips().nth(1).unwrap();
+        assert_ne!(paint([chip[0] + 5.0, chip[1] + 5.0]), idle.fills);
+
+        let selection = ([x, y, width, ROW_HEIGHT], SELECTED);
+        assert!(idle.fills.contains(&selection));
+        assert!(rows(VIEW) as f32 * ROW_HEIGHT <= height);
+        for (rect, _) in idle.fills {
+            let [x, y, w, h] = rect;
+            assert!(x >= 0.0 && y >= 0.0, "{rect:?}");
+            assert!(x + w <= VIEW[0] && y + h <= VIEW[1], "{rect:?}");
+        }
     }
 
     #[test]

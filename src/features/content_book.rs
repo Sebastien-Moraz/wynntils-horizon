@@ -14,6 +14,7 @@ use mod_api::{DrawContext, Flow};
 
 use crate::core::quests::{DiscoveryKind, DiscoveryTracker};
 use crate::core::search::SearchBox;
+use crate::features::ui_theme;
 
 /// What the content book asks its caller to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,18 +241,11 @@ const BUTTON_HEIGHT: f32 = 18.0;
 /// Rows a wheel notch scrolls.
 const WHEEL_ROWS: f64 = 3.0;
 
-const CANVAS: u32 = 0xF010_141C;
-const BAR: u32 = 0xD000_0000;
-const PANEL: u32 = 0x8000_0000;
-const OUTLINE: u32 = 0xFF00_0000;
-const SELECTED: u32 = 0x40FF_FFFF;
-const HOVERED: u32 = 0x20FF_FFFF;
-const TEXT: u32 = 0xFFFF_FFFF;
-const DIMMED: u32 = 0xFF80_8080;
-const HIGHLIGHT: u32 = 0xFFFF_D700;
-const BUTTON: u32 = 0xFF2E_9E48;
-const BUTTON_HOVERED: u32 = 0xFF3C_BC5A;
-const DISABLED: u32 = 0xFF33_3338;
+const SELECTED: u32 = 0x60D9_A441;
+const HOVERED: u32 = ui_theme::HIGHLIGHT;
+const TEXT: u32 = ui_theme::TEXT_PRIMARY;
+const DIMMED: u32 = ui_theme::TEXT_MUTED;
+const HIGHLIGHT: u32 = ui_theme::TEXT_GOLD;
 
 /// The state of the Content Book screen, kept while it is closed.
 ///
@@ -336,18 +330,19 @@ impl ContentBookScreen {
     pub fn draw(&self, draw: &mut dyn DrawContext, mouse: [f32; 2]) {
         let size = draw.size();
         self.viewport.set(size);
-        draw.fill([0.0, 0.0, size[0], size[1]], CANVAS);
-        draw.fill([0.0, 0.0, size[0], BAR_HEIGHT], BAR);
+        draw.fill([0.0, 0.0, size[0], size[1]], ui_theme::BG_DARK);
+        ui_theme::draw_ornate_panel(draw, [0.0, 0.0, size[0], size[1]]);
         let title = format!("{TITLE} - {} entries", self.visible.len());
-        draw_clipped(draw, &title, [4.0, 3.0], size[0] - 8.0, TEXT);
-        draw.fill([0.0, size[1] - BAR_HEIGHT, size[0], BAR_HEIGHT], BAR);
-        let legend = [4.0, size[1] - BAR_HEIGHT + 3.0];
-        draw_clipped(draw, LEGEND, legend, size[0] - 8.0, TEXT);
+        let bar = [2.0, 2.0, size[0] - 4.0, BAR_HEIGHT - 2.0];
+        ui_theme::draw_header_bar(draw, bar, &title);
+        draw_footer(draw, size, LEGEND);
 
         self.draw_search(draw, size);
-        draw_chip(draw, sort_rect(size), self.sort.label(), false);
+        let sort = sort_rect(size);
+        ui_theme::draw_button(draw, sort, self.sort.label(), contains(sort, mouse), true);
         for (tab, rect) in tab_rects(size) {
-            draw_chip(draw, rect, tab.label(), tab == self.tab);
+            let hovered = contains(rect, mouse);
+            ui_theme::draw_toggle_pill(draw, rect, tab.label(), tab == self.tab, hovered);
         }
         self.draw_list(draw, size, mouse);
         self.draw_details(draw, size, mouse);
@@ -356,8 +351,9 @@ impl ContentBookScreen {
     fn draw_search(&self, draw: &mut dyn DrawContext, size: [f32; 2]) {
         let rect = search_rect(size);
         let [x, y, width, height] = rect;
-        draw.fill([x - 1.0, y - 1.0, width + 2.0, height + 2.0], HIGHLIGHT);
-        draw.fill(rect, OUTLINE);
+        let frame = [x - 1.0, y - 1.0, width + 2.0, height + 2.0];
+        draw.fill(rect, ui_theme::BG_TROUGH);
+        ui_theme::draw_outline(draw, frame, ui_theme::BORDER_GOLD);
         let text = self.search.text();
         // The end of a long text is what shows, where it is typed.
         let mut shown = text;
@@ -379,7 +375,7 @@ impl ContentBookScreen {
 
     fn draw_list(&self, draw: &mut dyn DrawContext, size: [f32; 2], mouse: [f32; 2]) {
         let [x, y, width, height] = list_rect(size);
-        draw.fill([x, y, width, height], PANEL);
+        draw_panel(draw, [x, y, width, height]);
         if self.visible.is_empty() {
             let message = match self.tab {
                 Tab::WorldEvents => "No world events known",
@@ -395,11 +391,7 @@ impl ContentBookScreen {
         let shown = self.visible.iter().enumerate().skip(start).take(rows(size));
         for (row, (position, &index)) in shown.enumerate() {
             let rect = [x, y + row as f32 * ROW_HEIGHT, width, ROW_HEIGHT];
-            if position == self.selected {
-                draw.fill(rect, SELECTED);
-            } else if contains(rect, mouse) {
-                draw.fill(rect, HOVERED);
-            }
+            draw_row(draw, rect, position == self.selected, contains(rect, mouse));
             let entry = &self.entries[index];
             let right = match (self.sort, self.player.and_then(|at| entry.distance(at))) {
                 (Sort::Distance, Some(distance)) => format_distance(distance),
@@ -407,16 +399,16 @@ impl ContentBookScreen {
             };
             let right_width = draw.text_width(&right);
             let top = rect[1] + 2.0;
-            let name_width = width - right_width - 10.0;
+            let name_width = width - right_width - 11.0;
             let color = entry.category.color();
-            draw_clipped(draw, &entry.name, [x + 3.0, top], name_width, color);
+            draw_clipped(draw, &entry.name, [x + 4.0, top], name_width, color);
             draw.text(&right, [x + width - right_width - 3.0, top], DIMMED, true);
         }
     }
 
     fn draw_details(&self, draw: &mut dyn DrawContext, size: [f32; 2], mouse: [f32; 2]) {
         let [x, y, width, height] = detail_rect(size);
-        draw.fill([x, y, width, height], PANEL);
+        draw_panel(draw, [x, y, width, height]);
         let Some(entry) = self.selected_entry() else {
             return;
         };
@@ -437,8 +429,9 @@ impl ContentBookScreen {
             lines.push((discovery_label(kind).to_owned(), HIGHLIGHT));
         }
         lines.push((String::new(), TEXT));
-        for line in wrap(draw, entry.description(), width - 8.0) {
-            lines.push((line, DIMMED));
+        let measure = |text: &str| draw.text_width(text);
+        for line in ui_theme::wrap_text(entry.description(), width - 8.0, measure) {
+            lines.push((line.to_owned(), DIMMED));
         }
 
         let button = button_rect(size);
@@ -447,25 +440,17 @@ impl ContentBookScreen {
             if top + LINE_HEIGHT > button[1] {
                 break;
             }
-            draw_clipped(draw, line, [x + 4.0, top], width - 8.0, *color);
+            // An empty line sets the description apart.
+            if line.is_empty() {
+                ui_theme::draw_divider(draw, [x + 4.0, top + 4.0], (width - 8.0).max(0.0));
+            } else {
+                draw_clipped(draw, line, [x + 4.0, top], width - 8.0, *color);
+            }
             top += LINE_HEIGHT;
         }
 
-        let fill = if entry.pos.is_none() {
-            DISABLED
-        } else if contains(button, mouse) {
-            BUTTON_HOVERED
-        } else {
-            BUTTON
-        };
-        draw.fill(button, fill);
-        let label_width = draw.text_width(WAYPOINT_LABEL);
-        let at = [
-            button[0] + ((button[2] - label_width) / 2.0).floor(),
-            button[1] + 5.0,
-        ];
-        let color = if entry.pos.is_some() { TEXT } else { DIMMED };
-        draw.text(WAYPOINT_LABEL, at, color, true);
+        let hovered = contains(button, mouse);
+        ui_theme::draw_button(draw, button, WAYPOINT_LABEL, hovered, entry.pos.is_some());
     }
 
     /// The left button picks a tab, the sort, a row or `Set Waypoint`.
@@ -739,30 +724,33 @@ fn rows(size: [f32; 2]) -> usize {
     (list_rect(size)[3] / ROW_HEIGHT) as usize
 }
 
-fn draw_chip(draw: &mut dyn DrawContext, rect: [f32; 4], label: &str, on: bool) {
-    let [x, y, width, height] = rect;
-    draw.fill(rect, if on { SELECTED } else { BAR });
+/// The keys, along the bottom of the screen, shrunk where they don't fit.
+fn draw_footer(draw: &mut dyn DrawContext, [width, height]: [f32; 2], text: &str) {
+    let top = height - BAR_HEIGHT;
+    let bar = [2.0, top, width - 4.0, BAR_HEIGHT - 2.0];
+    draw.fill(bar, ui_theme::BG_HEADER);
+    ui_theme::draw_divider(draw, [2.0, top], width - 4.0);
+    let scale = ((width - 12.0) / draw.text_width(text).max(1.0)).clamp(0.0, 1.0);
     let at = [
-        x + (width - draw.text_width(label)) / 2.0,
-        y + ((height - 8.0) / 2.0).floor() + 1.0,
+        6.0,
+        top + 2.0 + (ui_theme::TEXT_HEIGHT * (1.0 - scale) / 2.0).floor(),
     ];
-    draw.text(label, at, if on { HIGHLIGHT } else { DIMMED }, true);
+    draw.text_scaled(text, at, DIMMED, true, scale);
 }
 
-/// `text` cut between words into lines that fit in `width`. A longer word gets its own line.
-fn wrap(draw: &dyn DrawContext, text: &str, width: f32) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        if let Some(line) = lines.last_mut() {
-            let longer = format!("{line} {word}");
-            if draw.text_width(&longer) <= width {
-                *line = longer;
-                continue;
-            }
-        }
-        lines.push(word.to_owned());
+/// The card of a panel. Its frame is around `rect`, so that the content has all of it.
+fn draw_panel(draw: &mut dyn DrawContext, [x, y, width, height]: [f32; 4]) {
+    ui_theme::draw_card(draw, [x - 2.0, y - 2.0, width + 4.0, height + 4.0]);
+}
+
+/// What tells a list's selected row, and the one under the pointer, from the others.
+fn draw_row(draw: &mut dyn DrawContext, rect: [f32; 4], selected: bool, hovered: bool) {
+    if selected {
+        draw.fill(rect, SELECTED);
+        draw.fill([rect[0], rect[1], 2.0, rect[3]], ui_theme::BORDER_GOLD);
+    } else if hovered {
+        draw.fill(rect, HOVERED);
     }
-    lines
 }
 
 /// Text cut at its end to fit in `width`.
@@ -1018,7 +1006,7 @@ mod tests {
         assert!(
             paint(&screen, VIEW)
                 .fills
-                .contains(&(button_rect(VIEW), DISABLED))
+                .contains(&(button_rect(VIEW), ui_theme::PILL_INACTIVE_BG))
         );
     }
 
@@ -1036,6 +1024,23 @@ mod tests {
         assert_eq!(screen.scroll, 0);
         screen.mouse_scrolled([10.0, 100.0], -1.0, SMALL);
         assert_eq!(screen.scroll, 3);
+    }
+
+    #[test]
+    fn tabs_rows_and_the_button_show_the_pointer() {
+        let screen = ContentBookScreen::default();
+        let idle = paint(&screen, VIEW).fills;
+        let [x, y, width, _] = list_rect(VIEW);
+        let row = [x, y + ROW_HEIGHT, width, ROW_HEIGHT];
+        let (_, tab) = tab_rects(VIEW).nth(1).unwrap();
+        for [x, y, ..] in [row, tab, sort_rect(VIEW), button_rect(VIEW)] {
+            let mut drawn = Recorder {
+                size: VIEW,
+                ..Recorder::default()
+            };
+            screen.draw(&mut drawn, [x + 4.0, y + 4.0]);
+            assert_ne!(drawn.fills, idle);
+        }
     }
 
     #[test]

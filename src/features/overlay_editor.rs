@@ -14,7 +14,7 @@ use crate::core::overlay_layout::{
     self, Corner, Direction, HANDLE_REACH, NUDGE_STEP, OverlayEditor, OverlaySpec,
 };
 use crate::core::state::HudView;
-use crate::features::{config_store, hud};
+use crate::features::{config_store, hud, ui_theme};
 
 /// The overlays, bottom-most first.
 pub type OverlayLayout = Vec<OverlaySpec>;
@@ -26,14 +26,15 @@ const SHORTCUT_MODIFIERS: u32 = 2 | 4 | 8;
 
 const HELP: &str = "[Drag] Move  [Corner] Resize  [H] Hide/Show  [R] Reset  [Esc] Save & Close";
 
-const BACKDROP: u32 = 0x8000_0000;
-const GRID: u32 = 0x50FF_FFFF;
-const OUTLINE: u32 = 0xFFA0_A0A0;
-const HIDDEN: u32 = 0xFF60_6060;
-const SELECTED: u32 = 0xFFFF_E070;
-const SELECTED_FILL: u32 = 0x30FF_E070;
-const TEXT: u32 = 0xFFFF_FFFF;
-const BAR: u32 = 0xE010_1010;
+/// Dark wood, but see-through: the overlays are placed over the world.
+const BACKDROP: u32 = 0x9012_0C08;
+const GRID: u32 = 0x50D9_A441;
+const OUTLINE: u32 = ui_theme::BORDER_BRONZE;
+const HIDDEN: u32 = 0xFF5C_4E3C;
+const HOVERED: u32 = ui_theme::BORDER_GOLD;
+const HOVERED_FILL: u32 = ui_theme::HIGHLIGHT;
+const SELECTED: u32 = ui_theme::TEXT_GOLD;
+const SELECTED_FILL: u32 = 0x38FF_D479;
 const BAR_HEIGHT: f32 = 14.0;
 
 /// The saved layout, or the default one if there is none or it can't be read.
@@ -116,13 +117,13 @@ impl HudEditorScreen {
     pub fn draw(
         &self,
         draw: &mut dyn DrawContext,
-        _screen: &ScreenView<'_>,
+        screen: &ScreenView<'_>,
         hud_view: Option<&HudView>,
     ) {
-        self.paint(draw, hud_view);
+        self.paint(draw, screen.mouse, hud_view);
     }
 
-    fn paint(&self, draw: &mut dyn DrawContext, hud_view: Option<&HudView>) {
+    fn paint(&self, draw: &mut dyn DrawContext, mouse: [f32; 2], hud_view: Option<&HudView>) {
         let viewport = draw.size();
         let [width, height] = viewport;
         draw.fill([0.0, 0.0, width, height], BACKDROP);
@@ -135,25 +136,34 @@ impl HudEditorScreen {
         }
 
         let selected = self.editor.selected().map(|spec| spec.id.as_str());
+        let hovered = topmost_at(&self.layout, mouse, viewport, true)
+            .or_else(|| topmost_at(&self.layout, mouse, viewport, false))
+            .map(|spec| spec.id.as_str());
         for spec in &self.layout {
             let rect = spec.resolve_rect(viewport);
             let is_selected = selected == Some(spec.id.as_str());
-            let color = match (is_selected, spec.enabled) {
-                (true, _) => SELECTED,
-                (false, true) => OUTLINE,
-                (false, false) => HIDDEN,
+            let is_hovered = hovered == Some(spec.id.as_str());
+            let color = match (is_selected, is_hovered, spec.enabled) {
+                (true, ..) => SELECTED,
+                (false, true, _) => HOVERED,
+                (false, false, true) => OUTLINE,
+                (false, false, false) => HIDDEN,
             };
             if is_selected {
                 draw.fill(rect, SELECTED_FILL);
+            } else if is_hovered {
+                draw.fill(rect, HOVERED_FILL);
             }
-            outline(draw, rect, color);
+            ui_theme::draw_outline(draw, rect, color);
             let state = match (spec.enabled, spec.locked) {
                 (false, _) => " (hidden)",
                 (true, true) => " (locked)",
                 (true, false) => "",
             };
             let label = format!("{}{state}", spec.id);
-            draw.text(&label, [rect[0] + 2.0, rect[1] + 2.0], color, true);
+            let [width, height] = ui_theme::pill_size(draw, &label);
+            let tag = [rect[0], rect[1], width.min(rect[2]), height.min(rect[3])];
+            ui_theme::draw_toggle_pill(draw, tag, &label, is_selected, is_hovered);
             if is_selected && spec.enabled && !spec.locked {
                 for corner in Corner::ALL {
                     draw.fill(handle(rect, corner), SELECTED);
@@ -161,10 +171,8 @@ impl HudEditorScreen {
             }
         }
 
-        let top = height - BAR_HEIGHT;
-        draw.fill([0.0, top, width, BAR_HEIGHT], BAR);
-        let left = ((width - draw.text_width(HELP)) / 2.0).max(0.0).floor();
-        draw.text(HELP, [left, top + 3.0], TEXT, true);
+        let bar = [0.0, height - BAR_HEIGHT, width, BAR_HEIGHT];
+        ui_theme::draw_header_bar(draw, bar, HELP);
     }
 
     /// The left button selects what is under the pointer and starts dragging it. A hidden overlay
@@ -176,7 +184,8 @@ impl HudEditorScreen {
         self.drag_button = Some(button);
         self.edit(viewport, |editor| {
             if !editor.pointer_down(mouse)
-                && let Some(id) = hidden_at(editor.overlays(), mouse, viewport)
+                && let Some(id) = topmost_at(editor.overlays(), mouse, viewport, false)
+                    .map(|spec| spec.id.clone())
             {
                 editor.select(&id);
             }
@@ -290,21 +299,17 @@ impl HudEditorScreen {
     }
 }
 
-/// The topmost hidden overlay at `at`.
-fn hidden_at(overlays: &[OverlaySpec], at: [f32; 2], viewport: [f32; 2]) -> Option<String> {
-    let hit = overlays.iter().rev().find(|spec| {
+/// The topmost overlay at `at`, among those shown or among the hidden ones.
+fn topmost_at(
+    overlays: &[OverlaySpec],
+    at: [f32; 2],
+    viewport: [f32; 2],
+    enabled: bool,
+) -> Option<&OverlaySpec> {
+    overlays.iter().rev().find(|spec| {
         let [x, y, w, h] = spec.resolve_rect(viewport);
-        !spec.enabled && (x..x + w).contains(&at[0]) && (y..y + h).contains(&at[1])
-    });
-    hit.map(|spec| spec.id.clone())
-}
-
-/// A one pixel border just inside `rect`.
-fn outline(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], argb: u32) {
-    draw.fill([x, y, w, 1.0], argb);
-    draw.fill([x, y + h - 1.0, w, 1.0], argb);
-    draw.fill([x, y, 1.0, h], argb);
-    draw.fill([x + w - 1.0, y, 1.0, h], argb);
+        spec.enabled == enabled && (x..x + w).contains(&at[0]) && (y..y + h).contains(&at[1])
+    })
 }
 
 /// The square marking a corner, inside the overlay.
@@ -536,7 +541,7 @@ mod tests {
             ..HudView::default()
         };
         let mut drawn = Recorder::default();
-        screen.paint(&mut drawn, Some(&view));
+        screen.paint(&mut drawn, [0.0, 0.0], Some(&view));
 
         assert_eq!(drawn.fills[0], ([0.0, 0.0, 480.0, 270.0], BACKDROP));
         assert_eq!(drawn.fills.iter().filter(|(_, c)| *c == GRID).count(), 4);
@@ -549,5 +554,11 @@ mod tests {
         let [x, y, w, h] = rect(&screen, DPS);
         let handle = [x + w - 4.0, y + h - 4.0, 4.0, 4.0];
         assert!(drawn.fills.contains(&(handle, SELECTED)));
+
+        let hovered = (rect(&screen, QUEST), HOVERED_FILL);
+        assert!(!drawn.fills.contains(&hovered));
+        let mut drawn = Recorder::default();
+        screen.paint(&mut drawn, ON_QUEST, None);
+        assert!(drawn.fills.contains(&hovered));
     }
 }
