@@ -60,7 +60,7 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
   - Téléchargement asynchrone des tuiles de la carte Wynncraft, décodage RGBA en thread de fond, upload GPU via `create_dynamic_texture_with` (Linear + ClampToEdge) et gestion stricte du budget texture (`dynamic_texture_budget()`).
 - [ ] **P3-5 — Écran Carte interactive (`screen_opening`)**
   - Écran plein écran zoom/pan à la souris (et manette via `screen_action_pre`), affichage joueur, POI, territoires, recherche et création de waypoint au clic.
-  - Fait : `/wynn map` (zoom/pan, joueur, POI, waypoint au clic droit). Reste : recherche, manette, chargement des territoires, validation en jeu.
+  - Fait : `/wynn map` et touche `M` (zoom/pan, joueur, POI, waypoint au clic droit), recherche par nom ou `x, z`, territoires chargés depuis l'API publique (`src/features/territory_sync.rs`, `/wynn territory [refresh]`). Reste : manette, validation en jeu.
 - [x] **P3-6 — Chemins de Lootrun 3D (`src/core/lootrun.rs`, `src/features/world_render.rs`)**
   - Format texte import/export, modèle de parcours + coffres, rendu `WorldLine` + balises de coffres en 3D.
 
@@ -74,8 +74,8 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
   - Modèle `BuffTracker` + parseur de buffs actifs avec décompte.
 - [x] **P4-3 — Tracker Lootrun & Raid (`src/core/trackers.rs`, `src/features/sync.rs`, `src/features/hud.rs`)**
   - Parsing scoreboard sidebar Lootrun/Raid et affichage synthétique sur le panneau HUD.
-- [ ] **P4-4 — Helpers Trade Market**
-  - Filtres rapides, mise en évidence des offres et suivi des ventes.
+- [x] **P4-4 — Helpers Trade Market**
+  - Filtres rapides, mise en évidence des offres dans l'infobulle et historique local des prix (`tm_prices.toml`, `/wynn tm`). Pas encore validé en jeu. Non fait : suivi des ventes.
 
 ---
 
@@ -84,7 +84,7 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 - [x] **P5-1 — Éditeur visuel d'overlays HUD**
   - Déplacement drag-and-drop, redimensionnement, ancrage et activation par widget.
   - `/wynn hud edit` (`src/features/overlay_editor.rs`), disposition enregistrée dans `overlay_layout.toml`. Pas encore validé en jeu.
-- [ ] **P5-2 — Profils de configuration par personnage/classe**
-  - Fait : `/wynn profile list|save|<nom>` (`profiles.toml`). Reste : sélection automatique par personnage/classe.
+- [x] **P5-2 — Profils de configuration par personnage/classe**
+  - `/wynn profile list|save|<nom>` (`profiles.toml`), et chargement automatique du profil portant le nom de la classe à chaque changement de classe. Pas de sélection par nom de personnage. Pas encore validé en jeu.
 - [ ] **P5-3 — CI GitHub Actions** (`cargo test`, `clippy`, `fmt`, vérification build `.hmod`)
 - [ ] **P5-4 — Intégrations externes optionnelles** (WebSocket guilde/communauté via `websocket_open`)
