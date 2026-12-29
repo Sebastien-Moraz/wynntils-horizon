@@ -3,7 +3,9 @@
 pub mod actionbar;
 pub mod chat;
 pub mod config;
+pub mod containers;
 pub mod dump;
+pub mod item_cache;
 pub mod items;
 pub mod json;
 pub mod lootrun;
@@ -12,6 +14,7 @@ pub mod search;
 pub mod sidebar;
 pub mod spell_cast;
 pub mod state;
+pub mod styled_text;
 pub mod tab_list;
 pub mod text_strip;
 pub mod trackers;

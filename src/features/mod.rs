@@ -8,6 +8,7 @@ pub mod containers;
 pub mod dump;
 pub mod hud;
 pub mod spell_cast;
+pub mod styled_text;
 pub mod sync;
 pub mod tooltips;
 pub mod world_render;
