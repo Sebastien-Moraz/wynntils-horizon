@@ -12,6 +12,7 @@ pub mod items;
 pub mod json;
 pub mod lootrun;
 pub mod overlay_layout;
+pub mod profiles;
 pub mod rolls;
 pub mod search;
 pub mod sidebar;
