@@ -14,18 +14,20 @@ use mod_api::{
     CommandEvent, Flow, GuiLayerDrawEvent, GuiLayerPreEvent, Hooks, InputKeyEvent,
     ItemIconDrawEvent, ItemTooltipEvent, KeyMappingPreEvent, MinimapMarkersEvent,
     RegisterClientCommandsEvent, RegisterHudElementsEvent, RegistrationContext,
-    RenderLevelStageEvent, Text,
+    RenderLevelStageEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
+    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenRenderForegroundEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, Text,
 };
 
 use crate::core::chat::{ChatFilter, FilterDecision};
 use crate::core::config::Config;
 use crate::core::lootrun::LootrunPath;
-use crate::core::search::SearchQuery;
 use crate::core::spell_cast::SpellQueue;
 use crate::core::state::WynnState;
 use crate::core::waypoints::{Waypoint, WaypointKind, WaypointStore};
 use crate::features::api_sync::ApiSync;
 use crate::features::commands::{self, WynnCommand};
+use crate::features::containers::ContainerSearch;
 use crate::features::{
     chat_filter, config_store, containers, dump, hud, spell_cast, sync, tooltips, world_render,
 };
@@ -35,7 +37,7 @@ struct Shared {
     config: Config,
     api_sync: ApiSync,
     spell_queue: SpellQueue,
-    search: SearchQuery,
+    search: ContainerSearch,
     waypoints: WaypointStore,
     active_waypoints: Vec<Waypoint>,
     lootrun_path: Option<LootrunPath>,
@@ -67,7 +69,7 @@ impl Default for Shared {
             config,
             api_sync,
             spell_queue,
-            search: SearchQuery::default(),
+            search: ContainerSearch::default(),
             waypoints,
             active_waypoints,
             lootrun_path: None,
@@ -196,11 +198,83 @@ impl Hooks for WynntilsMod {
     }
 
     fn item_icon_draw(&self, host: &dyn ClientHost, event: &mut ItemIconDrawEvent<'_>) -> Flow {
-        let shared = self.shared();
+        let shared = &mut *self.shared();
         if shared.state.on_wynncraft() {
-            containers::draw_slot_overlay(host, event, &shared.config, &shared.search);
+            containers::draw_slot(host, event, &shared.config, &mut shared.search);
         }
         Flow::Continue
+    }
+
+    fn screen_render_pre(&self, _: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
+        self.shared().search.begin_frame(event.screen);
+        Flow::Continue
+    }
+
+    fn screen_render_foreground(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut ScreenRenderForegroundEvent<'_>,
+    ) {
+        self.shared().search.draw_marks(event.draw);
+    }
+
+    fn screen_render_post(&self, _: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        let mut shared = self.shared();
+        shared.search.end_frame();
+        if shared.state.on_wynncraft() {
+            shared.search.draw_bar(event.draw, event.screen);
+        }
+    }
+
+    fn screen_mouse_button_pressed_pre(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        let mut shared = self.shared();
+        if shared.state.on_wynncraft() {
+            return shared
+                .search
+                .mouse_pressed(event.screen.mouse, event.button);
+        }
+        Flow::Continue
+    }
+
+    fn screen_mouse_button_released_pre(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        self.shared().search.mouse_released(event.button)
+    }
+
+    fn screen_key_pressed_pre(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut ScreenKeyPressedPreEvent<'_>,
+    ) -> Flow {
+        let mut shared = self.shared();
+        if shared.state.on_wynncraft() {
+            let search = &mut shared.search;
+            return search.key_pressed(event.screen, event.key, event.modifiers);
+        }
+        Flow::Continue
+    }
+
+    fn screen_char_typed_pre(
+        &self,
+        _: &dyn ClientHost,
+        event: &mut ScreenCharTypedPreEvent<'_>,
+    ) -> Flow {
+        let mut shared = self.shared();
+        if shared.state.on_wynncraft() {
+            return shared.search.char_typed(event.screen, event.c);
+        }
+        Flow::Continue
+    }
+
+    fn screen_closing(&self, _: &dyn ClientHost, _: &mut ScreenClosingEvent<'_>) {
+        self.shared().search.screen_closed();
     }
 
     fn key_mapping_pre(
@@ -296,11 +370,11 @@ impl Hooks for WynntilsMod {
                 }]
             }
             WynnCommand::SearchClear => {
-                self.shared().search = SearchQuery::default();
+                self.shared().search.input.clear();
                 vec!["Container search cleared".to_owned()]
             }
             WynnCommand::Search(query) => {
-                self.shared().search = SearchQuery::parse(&query);
+                self.shared().search.input.set_text(&query);
                 vec![format!("Container search active: {query}")]
             }
             WynnCommand::ApiRefresh => {

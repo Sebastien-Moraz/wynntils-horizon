@@ -1,10 +1,12 @@
-//! Item slots: rarity colours, badges, locks and search results.
+//! Container screens: rarity colours, badges, locks, and the search bar with its results.
 
-use mod_api::{ClientHost, DrawContext, Flow, ItemIconDrawEvent, KeyMappingPreEvent, Text};
+use mod_api::{
+    ClientHost, DrawContext, Flow, ItemIconDrawEvent, KeyMappingPreEvent, ScreenView, Text,
+};
 
 use crate::core::config::Config;
 use crate::core::items::{self, ItemKind, WynnItem};
-use crate::core::search::SearchQuery;
+use crate::core::search::SearchBox;
 
 /// A slot's icon is this many GUI pixels square.
 const SLOT: f32 = 16.0;
@@ -16,36 +18,208 @@ const LOCK: u32 = 0xEEFF_D700;
 const MATCH_BORDER: u32 = 0xCCFF_FF00;
 const MISMATCH_DIM: u32 = 0x9900_0000;
 
-/// Draws what the mod knows about the item of a slot, before the game draws its icon.
-pub fn draw_slot_overlay(
+const BAR_WIDTH: f32 = 120.0;
+const BAR_HEIGHT: f32 = 13.0;
+/// Between the bar and its panel, and at least between the bar and the window's edges.
+const BAR_MARGIN: f32 = 2.0;
+const BAR_PADDING: f32 = 3.0;
+/// The clear button's width, at the bar's right end.
+const CLEAR_WIDTH: f32 = 11.0;
+const LINE_HEIGHT: f32 = 9.0;
+
+const BAR_BACKGROUND: u32 = 0xD010_1010;
+const BAR_BORDER: u32 = 0xFF55_5555;
+const BAR_BORDER_FOCUSED: u32 = 0xFFFF_D700;
+const BAR_TEXT: u32 = 0xFFFF_FFFF;
+const BAR_PLACEHOLDER: u32 = 0xFF80_8080;
+const BAR_SELECTION: u32 = 0xFF33_55AA;
+const PLACEHOLDER: &str = "Search... (Ctrl+F)";
+const CLEAR: &str = "×";
+
+const LEFT_BUTTON: i32 = 0;
+/// GLFW's modifier bits.
+const CONTROL: u32 = 2;
+const ALT: u32 = 4;
+
+/// The search bar of container screens, and what it has to know of the open one.
+#[derive(Default)]
+pub struct ContainerSearch {
+    pub input: SearchBox,
+    /// Search results are marked only while a container is open, not on the hotbar in play.
+    container_open: bool,
+    /// Where the bar was last drawn. The input hooks aren't told the window's size.
+    bar: Option<[f32; 4]>,
+    /// The mouse button whose press the bar took, so that it takes the release too.
+    pressed: Option<i32>,
+    /// What to draw over the icons of the frame's slots, once they are all drawn.
+    marks: Vec<SlotMarks>,
+}
+
+/// What goes over the icon of the slot at `at`.
+struct SlotMarks {
+    at: [f32; 2],
+    badge: Option<Badge>,
+    locked: bool,
+    /// Whether the search finds the item; `None` without a search.
+    found: Option<bool>,
+}
+
+enum Badge {
+    Unidentified,
+    Tier(u8),
+}
+
+impl ContainerSearch {
+    /// Before the open screen draws itself.
+    pub fn begin_frame(&mut self, screen: &ScreenView<'_>) {
+        self.container_open = is_container(screen.id);
+    }
+
+    /// Draws what goes over the slots' icons, under the tooltips and the carried stack.
+    pub fn draw_marks(&mut self, draw: &mut dyn DrawContext) {
+        for marks in self.marks.drain(..) {
+            draw_marks(draw, &marks);
+        }
+    }
+
+    /// Draws the bar over the open screen, if it's a container.
+    pub fn draw_bar(&mut self, draw: &mut dyn DrawContext, screen: &ScreenView<'_>) {
+        self.bar = is_container(screen.id).then(|| bar_rect(screen.rect, draw.size()));
+        if let Some(bar) = self.bar {
+            draw_bar(draw, bar, &self.input);
+        }
+    }
+
+    /// The query stays, for the next page of a bank opens another screen.
+    pub fn screen_closed(&mut self) {
+        *self = Self {
+            input: std::mem::take(&mut self.input),
+            ..Self::default()
+        };
+        self.input.unfocus();
+    }
+
+    /// Forgets a frame's marks that nothing drew.
+    pub fn end_frame(&mut self) {
+        self.marks.clear();
+    }
+
+    /// A mouse button went down at `at`; cancelled when it was on the bar.
+    pub fn mouse_pressed(&mut self, at: [f32; 2], button: i32) -> Flow {
+        // A release that never came must not cost a later press its own.
+        self.pressed = None;
+        let Some(bar) = self.bar.filter(|&bar| contains(bar, at)) else {
+            self.input.unfocus();
+            return Flow::Continue;
+        };
+        if button == LEFT_BUTTON {
+            if !self.input.text().is_empty() && contains(clear_rect(bar), at) {
+                self.input.clear();
+            } else {
+                self.input.focus();
+            }
+        }
+        // Of any button: the bar is outside the panel, where a click drops the carried stack.
+        self.pressed = Some(button);
+        Flow::Cancel
+    }
+
+    pub fn mouse_released(&mut self, button: i32) -> Flow {
+        let taken = self.pressed == Some(button);
+        if taken {
+            self.pressed = None;
+        }
+        cancel_if(taken)
+    }
+
+    /// While focused, the bar takes every key, or typing would close the screen or drop items.
+    pub fn key_pressed(&mut self, screen: &ScreenView<'_>, key: &str, modifiers: u32) -> Flow {
+        cancel_if(is_container(screen.id) && self.take_key(key, modifiers))
+    }
+
+    pub fn char_typed(&mut self, screen: &ScreenView<'_>, c: char) -> Flow {
+        let taken = is_container(screen.id) && self.input.is_focused();
+        if taken {
+            self.input.insert_char(c);
+        }
+        cancel_if(taken)
+    }
+
+    fn take_key(&mut self, key: &str, modifiers: u32) -> bool {
+        // AltGr is Control and Alt on some systems, and types characters.
+        let control = modifiers & (CONTROL | ALT) == CONTROL;
+        let key = key.strip_prefix("key.keyboard.").unwrap_or(key);
+        let input = &mut self.input;
+        if !input.is_focused() {
+            let opens = control && key == "f";
+            if opens {
+                input.focus();
+            }
+            return opens;
+        }
+        match key {
+            "escape" | "enter" | "keypad.enter" => input.unfocus(),
+            "backspace" if control => input.backspace_word(),
+            "backspace" => input.backspace(),
+            "delete" => input.delete(),
+            "left" => input.move_left(),
+            "right" => input.move_right(),
+            "home" => input.move_home(),
+            "end" => input.move_end(),
+            "a" if control => input.select_all(),
+            "u" if control => input.clear(),
+            _ => {}
+        }
+        true
+    }
+}
+
+fn cancel_if(taken: bool) -> Flow {
+    if taken { Flow::Cancel } else { Flow::Continue }
+}
+
+/// Every container and station reports `inventory`, as does the player's own inventory, whose
+/// `menu` is `None`. The creative screen is left out: it has a search of its own.
+fn is_container(screen: &str) -> bool {
+    screen == "inventory"
+}
+
+/// Draws an item's rarity, before the game draws its icon. What goes over the icon waits for
+/// `ContainerSearch::draw_marks` in a container; elsewhere, as on the hotbar, it's drawn at once.
+pub fn draw_slot(
     host: &dyn ClientHost,
     event: &mut ItemIconDrawEvent<'_>,
     config: &Config,
-    search: &SearchQuery,
+    search: &mut ContainerSearch,
 ) {
     if event.carried {
         return;
     }
+    let in_container = search.container_open && event.slot >= 0;
+    let query = Some(search.input.query()).filter(|query| in_container && !query.is_empty());
+    let mut marks = SlotMarks {
+        at: event.at,
+        badge: None,
+        locked: is_locked(config, event.slot),
+        found: None,
+    };
     // Reading the item copies its texts, and this runs for every slot of every frame.
-    let texts = (config.rarity_highlights || !search.is_empty()).then(|| {
+    if config.rarity_highlights || query.is_some() {
         let name = event.stack.display_name_plain(host).unwrap_or_default();
         let lore = event.stack.lore(host);
         let lore: Vec<String> = lore.iter().map(|line| line.plain()).collect();
-        (name, lore)
-    });
-    if config.rarity_highlights
-        && let Some((name, lore)) = &texts
-        && let Some(item) = items::parse(name, lore)
-    {
-        draw_item(event.draw, event.at, &item);
+        if config.rarity_highlights
+            && let Some(item) = items::parse(&name, &lore)
+        {
+            draw_rarity(event.draw, event.at, &item);
+            marks.badge = badge(&item.kind);
+        }
+        marks.found = query.map(|query| query.matches(&name, &lore));
     }
-    if is_locked(config, event.slot) {
-        draw_lock(event.draw, event.at);
-    }
-    if !search.is_empty()
-        && let Some((name, lore)) = &texts
-    {
-        draw_search(event.draw, event.at, search.matches(name, lore));
+    if in_container {
+        search.marks.push(marks);
+    } else {
+        draw_marks(event.draw, &marks);
     }
 }
 
@@ -76,22 +250,38 @@ fn is_locked(config: &Config, slot: i32) -> bool {
     u8::try_from(slot).is_ok_and(|slot| config.is_slot_locked(slot))
 }
 
-fn draw_item(draw: &mut dyn DrawContext, at: [f32; 2], item: &WynnItem) {
-    let [x, y] = at;
+fn draw_rarity(draw: &mut dyn DrawContext, at: [f32; 2], item: &WynnItem) {
     // Fully transparent for `Normal`.
     if item.rarity.highlight_argb() != 0 {
-        draw.fill([x, y, SLOT, SLOT], item.rarity.highlight_argb());
-        draw_border(draw, at, item.rarity.border_argb());
+        draw.fill([at[0], at[1], SLOT, SLOT], item.rarity.highlight_argb());
+        draw_border(draw, [at[0], at[1], SLOT, SLOT], item.rarity.border_argb());
     }
-    match item.kind {
-        ItemKind::Unidentified => {
+}
+
+fn badge(kind: &ItemKind) -> Option<Badge> {
+    match kind {
+        ItemKind::Unidentified => Some(Badge::Unidentified),
+        ItemKind::Powder { tier, .. } | ItemKind::EmeraldPouch { tier } => Some(Badge::Tier(*tier)),
+        _ => None,
+    }
+}
+
+fn draw_marks(draw: &mut dyn DrawContext, marks: &SlotMarks) {
+    let [x, y] = marks.at;
+    // First, for the dim not to cover the rest.
+    if let Some(found) = marks.found {
+        draw_search(draw, marks.at, found);
+    }
+    match marks.badge {
+        Some(Badge::Unidentified) => {
             let width = draw.text_width("?") * BADGE_SCALE;
             draw_badge(draw, "?", [x + SLOT - 1.0 - width, y + 1.0]);
         }
-        ItemKind::Powder { tier, .. } | ItemKind::EmeraldPouch { tier } => {
-            draw_badge(draw, &tier.to_string(), [x + 1.0, y + 1.0]);
-        }
-        _ => {}
+        Some(Badge::Tier(tier)) => draw_badge(draw, &tier.to_string(), [x + 1.0, y + 1.0]),
+        None => {}
+    }
+    if marks.locked {
+        draw_lock(draw, marks.at);
     }
 }
 
@@ -105,19 +295,99 @@ fn draw_lock(draw: &mut dyn DrawContext, [x, y]: [f32; 2]) {
 
 fn draw_search(draw: &mut dyn DrawContext, at: [f32; 2], matches: bool) {
     if matches {
-        draw_border(draw, at, MATCH_BORDER);
+        draw_border(draw, [at[0], at[1], SLOT, SLOT], MATCH_BORDER);
     } else {
         draw.fill([at[0], at[1], SLOT, SLOT], MISMATCH_DIM);
     }
 }
 
-/// A border inside the slot, 1 pixel wide. Its sides don't overlap: they are translucent.
-fn draw_border(draw: &mut dyn DrawContext, [x, y]: [f32; 2], argb: u32) {
-    let far = SLOT - 1.0;
-    draw.fill([x, y, SLOT, 1.0], argb);
-    draw.fill([x, y + far, SLOT, 1.0], argb);
-    draw.fill([x, y + 1.0, 1.0, SLOT - 2.0], argb);
-    draw.fill([x + far, y + 1.0, 1.0, SLOT - 2.0], argb);
+/// A border inside `rect`, 1 pixel wide. Its sides don't overlap: they are translucent.
+fn draw_border(draw: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], argb: u32) {
+    draw.fill([x, y, w, 1.0], argb);
+    draw.fill([x, y + h - 1.0, w, 1.0], argb);
+    draw.fill([x, y + 1.0, 1.0, h - 2.0], argb);
+    draw.fill([x + w - 1.0, y + 1.0, 1.0, h - 2.0], argb);
+}
+
+/// Above the panel's right end (its title is on the left), kept inside the window.
+fn bar_rect(panel: [f32; 4], window: [f32; 2]) -> [f32; 4] {
+    let width = BAR_WIDTH.min(window[0] - 2.0 * BAR_MARGIN);
+    let keep = |at: f32, size: f32, window: f32| {
+        // The near edge wins in a window too small for both.
+        at.min(window - BAR_MARGIN - size).max(BAR_MARGIN)
+    };
+    let x = keep(panel[0] + panel[2] - width, width, window[0]);
+    let y = keep(panel[1] - BAR_MARGIN - BAR_HEIGHT, BAR_HEIGHT, window[1]);
+    [x, y, width, BAR_HEIGHT]
+}
+
+fn clear_rect([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    [x + w - CLEAR_WIDTH, y, CLEAR_WIDTH, h]
+}
+
+fn contains([x, y, w, h]: [f32; 4], at: [f32; 2]) -> bool {
+    (x..x + w).contains(&at[0]) && (y..y + h).contains(&at[1])
+}
+
+fn draw_bar(draw: &mut dyn DrawContext, bar: [f32; 4], input: &SearchBox) {
+    let focused = input.is_focused();
+    draw.fill(bar, BAR_BACKGROUND);
+    let border = if focused {
+        BAR_BORDER_FOCUSED
+    } else {
+        BAR_BORDER
+    };
+    draw_border(draw, bar, border);
+
+    let [x, y, w, _] = bar;
+    let at = [x + BAR_PADDING, y + BAR_PADDING];
+    let room = w - BAR_PADDING - CLEAR_WIDTH;
+    if input.text().is_empty() {
+        if !focused {
+            draw.text(PLACEHOLDER, at, BAR_PLACEHOLDER, false);
+        }
+    } else {
+        let [clear_x, _, clear_w, _] = clear_rect(bar);
+        let clear_x = clear_x + (clear_w - draw.text_width(CLEAR)) / 2.0;
+        draw.text(CLEAR, [clear_x, at[1]], BAR_PLACEHOLDER, false);
+    }
+
+    // The part of the text that fits: up to the caret while typing, else from the start.
+    let caret = if focused { input.cursor() } else { 0 };
+    let mut glyph = [0; 4];
+    let widths: Vec<f32> = input
+        .text()
+        .chars()
+        .map(|c| draw.text_width(c.encode_utf8(&mut glyph)))
+        .collect();
+    let (start, end) = visible_range(&widths, caret, room);
+    if start < end {
+        let shown: String = input.text().chars().skip(start).take(end - start).collect();
+        if input.is_all_selected() {
+            let width = widths[start..end].iter().sum();
+            draw.fill([at[0], at[1] - 1.0, width, LINE_HEIGHT], BAR_SELECTION);
+        }
+        draw.text(&shown, at, BAR_TEXT, false);
+    }
+    if focused {
+        let caret_x = at[0] + widths[start..caret].iter().sum::<f32>();
+        draw.fill([caret_x, at[1] - 1.0, 1.0, LINE_HEIGHT], BAR_TEXT);
+    }
+}
+
+/// The characters to show in `room` pixels, as `start..end`, with the caret among them.
+fn visible_range(widths: &[f32], caret: usize, room: f32) -> (usize, usize) {
+    let mut used = 0.0;
+    let mut fits = |width: &f32| {
+        used += width;
+        used <= room
+    };
+    let before = widths[..caret].iter().rev().take_while(|w| fits(w)).count();
+    if before < caret {
+        return (caret - before, caret);
+    }
+    let after = widths[caret..].iter().take_while(|w| fits(w)).count();
+    (0, caret + after)
 }
 
 #[cfg(test)]
@@ -137,6 +407,9 @@ mod tests {
         fn fill(&mut self, rect: [f32; 4], argb: u32) {
             self.fills.push((rect, argb));
         }
+        fn text(&mut self, text: &str, at: [f32; 2], _: u32, _: bool) {
+            self.texts.push((text.to_owned(), at));
+        }
         fn text_scaled(&mut self, text: &str, at: [f32; 2], _: u32, _: bool, _: f32) {
             self.texts.push((text.to_owned(), at));
         }
@@ -145,10 +418,19 @@ mod tests {
         }
     }
 
-    fn drawn(name: &str, lore: &[&str]) -> Recorder {
-        let mut recorder = Recorder::default();
-        draw_item(&mut recorder, AT, &items::parse(name, lore).unwrap());
-        recorder
+    /// What is drawn under the item's icon, and over it.
+    fn drawn(name: &str, lore: &[&str]) -> [Recorder; 2] {
+        let item = items::parse(name, lore).unwrap();
+        let [mut under, mut over] = [Recorder::default(), Recorder::default()];
+        draw_rarity(&mut under, AT, &item);
+        let marks = SlotMarks {
+            at: AT,
+            badge: badge(&item.kind),
+            locked: false,
+            found: None,
+        };
+        draw_marks(&mut over, &marks);
+        [under, over]
     }
 
     /// The colours covering each of the slot's pixels; panics on a fill that leaves the slot.
@@ -168,9 +450,9 @@ mod tests {
 
     #[test]
     fn rarity_fills_the_slot_and_borders_it_once() {
-        let recorder = drawn("§5Warp", &["§5Mythic Wand"]);
-        assert!(recorder.texts.is_empty());
-        for (index, colors) in pixels(&recorder.fills).iter().enumerate() {
+        let [under, over] = drawn("§5Warp", &["§5Mythic Wand"]);
+        assert!(under.texts.is_empty() && over.texts.is_empty() && over.fills.is_empty());
+        for (index, colors) in pixels(&under.fills).iter().enumerate() {
             let (row, column) = (index / 16, index % 16);
             if [row, column].iter().any(|&n| n == 0 || n == 15) {
                 assert_eq!(colors[..], [0x55AA_00AA, 0xDDAA_00AA]);
@@ -182,14 +464,14 @@ mod tests {
 
     #[test]
     fn badges() {
-        let powder = drawn("Earth Powder VI", &[]);
-        assert!(powder.fills.is_empty());
+        let [under, powder] = drawn("Earth Powder VI", &[]);
+        assert!(under.fills.is_empty());
         assert_eq!(powder.texts, [("6".to_owned(), [11.0, 21.0])]);
-        let pouch = drawn("Emerald Pouch [Tier VII]", &[]);
+        let [_, pouch] = drawn("Emerald Pouch [Tier VII]", &[]);
         assert_eq!(pouch.texts, [("7".to_owned(), [11.0, 21.0])]);
-        let sealed = drawn("Unidentified Bow", &["- Tier: Mythic"]);
+        let [under, sealed] = drawn("Unidentified Bow", &["- Tier: Mythic"]);
         assert_eq!(sealed.texts, [("?".to_owned(), [20.5, 21.0])]);
-        assert!(!sealed.fills.is_empty());
+        assert!(!under.fills.is_empty() && under.texts.is_empty());
     }
 
     #[test]
@@ -211,6 +493,25 @@ mod tests {
     }
 
     #[test]
+    fn queued_marks_are_drawn_once_with_the_dim_first() {
+        let mut search = ContainerSearch::default();
+        search.marks.push(SlotMarks {
+            at: AT,
+            badge: Some(Badge::Tier(3)),
+            locked: true,
+            found: Some(false),
+        });
+        let mut recorder = Recorder::default();
+        search.draw_marks(&mut recorder);
+        let colors: Vec<u32> = recorder.fills.iter().map(|&(_, argb)| argb).collect();
+        assert_eq!(colors, [MISMATCH_DIM, LOCK]);
+        assert_eq!(recorder.texts, [("3".to_owned(), [11.0, 21.0])]);
+        let mut again = Recorder::default();
+        search.draw_marks(&mut again);
+        assert!(again.fills.is_empty() && again.texts.is_empty());
+    }
+
+    #[test]
     fn only_real_slots_are_locked() {
         let mut config = Config::default();
         config.toggle_locked_slot(5);
@@ -220,5 +521,173 @@ mod tests {
         for slot in [-1, 4, 261, i32::MIN] {
             assert!(!is_locked(&config, slot));
         }
+    }
+
+    const BAR: [f32; 4] = [100.0, 50.0, BAR_WIDTH, BAR_HEIGHT];
+    const ON_TEXT: [f32; 2] = [105.0, 55.0];
+    const ON_CLEAR: [f32; 2] = [215.0, 55.0];
+    const OUTSIDE: [f32; 2] = [105.0, 80.0];
+
+    fn open_bar(text: &str) -> ContainerSearch {
+        let mut search = ContainerSearch {
+            bar: Some(BAR),
+            container_open: true,
+            ..ContainerSearch::default()
+        };
+        search.input.set_text(text);
+        search
+    }
+
+    #[test]
+    fn only_inventory_screens_have_the_bar() {
+        assert!(is_container("inventory"));
+        for id in [
+            "title",
+            "options",
+            "paused",
+            "creative",
+            "sign_edit",
+            "book_view",
+        ] {
+            assert!(!is_container(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn bar_is_above_the_panel_and_inside_the_window() {
+        let chest = bar_rect([132.0, 60.0, 176.0, 166.0], [440.0, 300.0]);
+        assert_eq!(chest, [188.0, 45.0, BAR_WIDTH, BAR_HEIGHT]);
+        let double = bar_rect([125.0, 9.0, 176.0, 222.0], [426.0, 240.0]);
+        assert_eq!(double[1], BAR_MARGIN);
+        for (panel, window) in [
+            ([-50.0, -20.0, 60.0, 400.0], [200.0, 100.0]),
+            ([300.0, 200.0, 176.0, 166.0], [200.0, 100.0]),
+            ([0.0, 0.0, 80.0, 40.0], [80.0, 40.0]),
+        ] {
+            let [x, y, w, h] = bar_rect(panel, window);
+            assert!(x >= 0.0 && y >= 0.0 && x + w <= window[0] && y + h <= window[1]);
+        }
+    }
+
+    #[test]
+    fn clicks_on_the_bar_are_taken_with_their_release() {
+        let mut search = open_bar("warp");
+        assert_eq!(search.mouse_pressed(ON_TEXT, 0), Flow::Cancel);
+        assert!(search.input.is_focused());
+        assert_eq!(search.mouse_released(1), Flow::Continue);
+        assert_eq!(search.mouse_released(0), Flow::Cancel);
+        assert_eq!(search.mouse_released(0), Flow::Continue);
+
+        assert_eq!(search.mouse_pressed(ON_CLEAR, 0), Flow::Cancel);
+        assert_eq!(search.input.text(), "");
+        assert!(search.input.query().is_empty());
+
+        assert_eq!(search.mouse_pressed(OUTSIDE, 0), Flow::Continue);
+        assert!(!search.input.is_focused());
+        assert_eq!(search.mouse_released(0), Flow::Continue);
+
+        // With nothing to clear, the button's place is part of the text field.
+        assert_eq!(search.mouse_pressed(ON_CLEAR, 0), Flow::Cancel);
+        assert!(search.input.is_focused());
+    }
+
+    #[test]
+    fn no_bar_takes_no_click() {
+        let mut search = ContainerSearch::default();
+        assert_eq!(search.mouse_pressed(ON_TEXT, 0), Flow::Continue);
+        assert!(!search.input.is_focused());
+    }
+
+    #[test]
+    fn unfocused_bar_takes_only_its_shortcut() {
+        let mut search = open_bar("warp");
+        for (key, modifiers) in [("e", 0), ("escape", 0), ("f", 0), ("f", 6), ("a", CONTROL)] {
+            assert!(!search.take_key(&format!("key.keyboard.{key}"), modifiers));
+            assert!(!search.input.is_focused());
+        }
+        assert!(search.take_key("key.keyboard.f", CONTROL));
+        assert!(search.input.is_focused());
+    }
+
+    #[test]
+    fn focused_bar_takes_every_key() {
+        let mut search = open_bar("walk speed");
+        search.input.focus();
+        for key in ["e", "q", "1", "9", "tab", "f5", "left.shift"] {
+            assert!(search.take_key(&format!("key.keyboard.{key}"), 0));
+            assert!(search.input.is_focused());
+            assert_eq!(search.input.text(), "walk speed");
+        }
+        for (key, modifiers, text, cursor) in [
+            ("backspace", 0, "walk spee", 9),
+            ("left", 0, "walk spee", 8),
+            ("delete", 0, "walk spe", 8),
+            ("backspace", CONTROL, "walk ", 5),
+            ("home", 0, "walk ", 0),
+            ("right", 0, "walk ", 1),
+            ("end", 0, "walk ", 5),
+            ("a", CONTROL, "walk ", 5),
+            ("backspace", 0, "", 0),
+        ] {
+            assert!(search.take_key(&format!("key.keyboard.{key}"), modifiers));
+            assert_eq!((search.input.text(), search.input.cursor()), (text, cursor));
+        }
+        search.input.set_text("warp");
+        assert!(search.take_key("key.keyboard.u", CONTROL));
+        assert_eq!(search.input.text(), "");
+        for key in ["escape", "enter", "keypad.enter"] {
+            search.input.focus();
+            assert!(search.take_key(&format!("key.keyboard.{key}"), 0));
+            assert!(!search.input.is_focused());
+            assert!(!search.take_key(&format!("key.keyboard.{key}"), 0));
+        }
+    }
+
+    #[test]
+    fn closing_the_screen_keeps_the_query() {
+        let mut search = open_bar("warp");
+        search.input.focus();
+        search.screen_closed();
+        assert!(!search.input.is_focused() && !search.container_open);
+        assert_eq!(search.bar, None);
+        assert_eq!(search.input.query().raw(), "warp");
+    }
+
+    #[test]
+    fn visible_text_follows_the_caret() {
+        let widths = [6.0; 10];
+        assert_eq!(visible_range(&widths, 0, 30.0), (0, 5));
+        assert_eq!(visible_range(&widths, 3, 30.0), (0, 5));
+        assert_eq!(visible_range(&widths, 7, 30.0), (2, 7));
+        assert_eq!(visible_range(&widths, 10, 30.0), (5, 10));
+        assert_eq!(visible_range(&widths, 10, 99.0), (0, 10));
+        assert_eq!(visible_range(&[], 0, 30.0), (0, 0));
+    }
+
+    #[test]
+    fn bar_shows_the_placeholder_or_the_text_inside_itself() {
+        let show = |text: &str, focused: bool| {
+            let mut input = SearchBox::default();
+            input.set_text(text);
+            if focused {
+                input.focus();
+            }
+            let mut recorder = Recorder::default();
+            draw_bar(&mut recorder, BAR, &input);
+            for ([x, y, w, h], _) in &recorder.fills {
+                assert!(*x >= BAR[0] && x + w <= BAR[0] + BAR[2]);
+                assert!(*y >= BAR[1] && y + h <= BAR[1] + BAR[3]);
+            }
+            let caret = recorder.fills.iter().any(|&(_, argb)| argb == BAR_TEXT);
+            assert_eq!(caret, focused);
+            let texts = recorder.texts.into_iter();
+            texts.map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        assert_eq!(show("", false), [PLACEHOLDER]);
+        assert!(show("", true).is_empty());
+        assert_eq!(show("warp", false), [CLEAR, "warp"]);
+        let long = "abcdefghijklmnopqrstuvwxyz";
+        assert_eq!(show(long, false), [CLEAR, "abcdefghijklmnopq"]);
+        assert_eq!(show(long, true), [CLEAR, "jklmnopqrstuvwxyz"]);
     }
 }
