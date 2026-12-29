@@ -26,3 +26,4 @@ pub mod tooltips;
 pub mod trade_market_ui;
 pub mod world_map_screen;
 pub mod world_render;
+pub mod wynn_menu;
