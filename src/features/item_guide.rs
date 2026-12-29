@@ -490,6 +490,7 @@ impl ItemGuideScreen {
     }
 
     /// [`draw_at`](Self::draw_at) without a pointer: nothing is shown as hovered.
+    #[cfg(test)]
     pub fn draw(&self, draw: &mut dyn DrawContext) {
         self.draw_at(draw, [-1.0, -1.0]);
     }

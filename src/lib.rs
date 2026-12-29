@@ -356,8 +356,12 @@ impl Shared {
 
     /// Takes what Wynntils' files brought, if anything.
     fn apply_cdn(&mut self) {
-        self.wynntils_api
-            .apply_to_state(&mut self.cdn_map, &mut self.weight_db);
+        if self
+            .wynntils_api
+            .apply_to_state(&mut self.cdn_map, &mut self.weight_db)
+        {
+            self.world_map.set_cdn_pois(self.cdn_map.pois().to_vec());
+        }
     }
 
     /// The answer to `/wynn cdn`.
@@ -1700,7 +1704,7 @@ impl Hooks for WynntilsMod {
             }
             ActiveModScreen::ItemGuide => {
                 shared.last_viewport = event.draw.size();
-                shared.item_guide.draw(event.draw);
+                shared.item_guide.draw_at(event.draw, event.screen.mouse);
             }
             ActiveModScreen::WynnMenu => {
                 shared.last_viewport = event.draw.size();

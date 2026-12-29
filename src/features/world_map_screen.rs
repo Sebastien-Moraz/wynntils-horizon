@@ -364,7 +364,6 @@ impl WorldMapScreen {
     /// Replaces the places shown besides the built-in ones, such as with `WynntilsApi::pois`.
     ///
     /// This looks for duplicates: call it when the places have changed, not every frame.
-    #[allow(dead_code)] // For `lib.rs`, once it shares its `WynntilsApi`.
     pub fn set_cdn_pois(&mut self, pois: Vec<MapPoi>) {
         self.pois = builtin_map_pois();
         merge_pois(&mut self.pois, pois);

@@ -12,9 +12,9 @@
     "semantic_hash": ""
   },
   "src/core/mod.rs": {
-    "mtime": 1798546919.9988868,
-    "seen": 1798547226.8330493,
-    "ast_hash": "bd3a1edec0b4a42288ceed4c7055023c",
+    "mtime": 1798554170.4484587,
+    "seen": 1798554877.8486907,
+    "ast_hash": "88a14f0a4a3fce958e0c4ad632cd9d42",
     "semantic_hash": ""
   },
   "src/core/sidebar.rs": {
@@ -48,21 +48,21 @@
     "semantic_hash": ""
   },
   "src/features/commands.rs": {
-    "mtime": 1798550762.5334795,
-    "seen": 1798550916.645955,
-    "ast_hash": "208dab57fe8dcd94793dc974e06a1030",
+    "mtime": 1798554789.762273,
+    "seen": 1798554877.8487332,
+    "ast_hash": "6b1017705492019b9796dd6beb2c9f8c",
     "semantic_hash": ""
   },
   "src/features/hud.rs": {
-    "mtime": 1798550843.613503,
-    "seen": 1798550916.6459682,
-    "ast_hash": "44b81ab018edaf53dab8e284edf36c5c",
+    "mtime": 1798554164.359382,
+    "seen": 1798554877.8487444,
+    "ast_hash": "5f2d04e0782d5ed26b44720c6fb59fa0",
     "semantic_hash": ""
   },
   "src/features/mod.rs": {
-    "mtime": 1798550547.7317674,
-    "seen": 1798550916.645981,
-    "ast_hash": "ebf493fcf67037d2b06b047d96ce7cae",
+    "mtime": 1798554170.4494586,
+    "seen": 1798554877.8487556,
+    "ast_hash": "ece3b41e6cde6931b426e07cd0ceef56",
     "semantic_hash": ""
   },
   "src/features/sync.rs": {
@@ -72,15 +72,15 @@
     "semantic_hash": ""
   },
   "src/lib.rs": {
-    "mtime": 1798550843.770505,
-    "seen": 1798550916.6460114,
-    "ast_hash": "189db659f31e9eb22a2f173d5c28fe80",
+    "mtime": 1798554806.4224834,
+    "seen": 1798554877.8487837,
+    "ast_hash": "60e6c043380f5a42b56744be23e2ce43",
     "semantic_hash": ""
   },
   "AGENTS.md": {
-    "mtime": 1798538835.1899385,
-    "seen": 1798539077.0937579,
-    "ast_hash": "62d0d27eb3318b6bb9d562c3bf86c5aa",
+    "mtime": 1798554789.762273,
+    "seen": 1798554877.8487852,
+    "ast_hash": "297099ff4086fbbd21e6833755de6092",
     "semantic_hash": ""
   },
   "CLAUDE.md": {
@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "docs/TASKS.md": {
-    "mtime": 1798550867.040799,
-    "seen": 1798550916.6460218,
-    "ast_hash": "fce5bb45d15c8269a1f242469e0b1da1",
+    "mtime": 1798554806.476484,
+    "seen": 1798554877.848793,
+    "ast_hash": "6ab8d93e5a4e385573dc410a9cdb0e08",
     "semantic_hash": ""
   },
   "src/core/chat.rs": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "src/core/waypoints.rs": {
-    "mtime": 1798499503.1653495,
-    "seen": 1798500297.3522727,
-    "ast_hash": "b82cde204e6169f012cd78b222f945fe",
+    "mtime": 1798554164.4013824,
+    "seen": 1798554877.8487163,
+    "ast_hash": "5bcb9038240032095bb4059d5ab08c7d",
     "semantic_hash": ""
   },
   "src/features/api_sync.rs": {
@@ -216,15 +216,15 @@
     "semantic_hash": ""
   },
   "src/features/tooltips.rs": {
-    "mtime": 1798550138.2365975,
-    "seen": 1798550526.7539144,
-    "ast_hash": "fc4b2bf497b763d2633b5b13f2da86df",
+    "mtime": 1798554789.762273,
+    "seen": 1798554877.84877,
+    "ast_hash": "7b4d537bab864b477b530284613d33a5",
     "semantic_hash": ""
   },
   "src/features/world_render.rs": {
-    "mtime": 1798550762.5334795,
-    "seen": 1798550916.6460063,
-    "ast_hash": "6c87bda223166b58f952b66bdafc0081",
+    "mtime": 1798554164.360382,
+    "seen": 1798554877.8487778,
+    "ast_hash": "6de27a9db84a3d066554ca33270e3e02",
     "semantic_hash": ""
   },
   "tests/fixtures/wynncraft_dump_2026_12_29.txt": {
@@ -306,9 +306,9 @@
     "semantic_hash": ""
   },
   "src/core/emeralds.rs": {
-    "mtime": 1798544763.772423,
-    "seen": 1798544791.5131817,
-    "ast_hash": "096fbce36df3f4648ae178465e81927e",
+    "mtime": 1798554164.4013824,
+    "seen": 1798554877.8486753,
+    "ast_hash": "79cc3499fddef2f6e1ce58dcf0abb8f2",
     "semantic_hash": ""
   },
   "src/core/item_compare.rs": {
@@ -324,9 +324,9 @@
     "semantic_hash": ""
   },
   "src/core/item_weights.rs": {
-    "mtime": 1798541017.4391377,
-    "seen": 1798541076.3667383,
-    "ast_hash": "446e0bf325aeed39038cba17eb55b0cc",
+    "mtime": 1798554170.4484587,
+    "seen": 1798554877.8486826,
+    "ast_hash": "a817024d7b232f803afb1584e0987643",
     "semantic_hash": ""
   },
   "src/core/map_tiles.rs": {
@@ -336,9 +336,9 @@
     "semantic_hash": ""
   },
   "src/core/overlay_layout.rs": {
-    "mtime": 1798541017.4801383,
-    "seen": 1798541076.3667495,
-    "ast_hash": "bf74623cb9a51c712279a99429147c50",
+    "mtime": 1798554164.358382,
+    "seen": 1798554877.8486922,
+    "ast_hash": "c757fc210c769264f1fbde3b996c02bf",
     "semantic_hash": ""
   },
   "src/core/profiles.rs": {
@@ -366,21 +366,21 @@
     "semantic_hash": ""
   },
   "src/core/world_map.rs": {
-    "mtime": 1798541017.6681406,
-    "seen": 1798541076.36679,
-    "ast_hash": "4fd35c0f2776a67e8c6b8aae0f0e0dfd",
+    "mtime": 1798554170.4484587,
+    "seen": 1798554877.848718,
+    "ast_hash": "5d27e0608443a4915de971986dd9f0a0",
     "semantic_hash": ""
   },
   "src/features/overlay_editor.rs": {
-    "mtime": 1798550138.2355976,
-    "seen": 1798550526.753901,
-    "ast_hash": "65b6b46732ea216fec1e83c8a8bf3771",
+    "mtime": 1798554789.744273,
+    "seen": 1798554877.8487573,
+    "ast_hash": "54d6293ade2573ac29d651b9360c710c",
     "semantic_hash": ""
   },
   "src/features/world_map_screen.rs": {
-    "mtime": 1798550231.8587794,
-    "seen": 1798550526.753918,
-    "ast_hash": "61ada259435ea616d822ada90ea56ae6",
+    "mtime": 1798554806.4504838,
+    "seen": 1798554877.848776,
+    "ast_hash": "650e6e2153f129924fe00f0f18f96c76",
     "semantic_hash": ""
   },
   "src/features/live_trackers.rs": {
@@ -408,9 +408,9 @@
     "semantic_hash": ""
   },
   "src/features/item_guide.rs": {
-    "mtime": 1798550138.2355976,
-    "seen": 1798550526.7538915,
-    "ast_hash": "8c47845e801b923e7fd022d62e521570",
+    "mtime": 1798554842.0129325,
+    "seen": 1798554877.8487492,
+    "ast_hash": "0b0ffe8e4eb83a816e6233061b255f37",
     "semantic_hash": ""
   },
   "src/features/lootrun_manager.rs": {
@@ -420,9 +420,9 @@
     "semantic_hash": ""
   },
   "src/features/map_tile_loader.rs": {
-    "mtime": 1798547155.1068702,
-    "seen": 1798547226.8331258,
-    "ast_hash": "c6b573d50a6e4395cfd50727cdbda806",
+    "mtime": 1798554170.4494586,
+    "seen": 1798554877.848754,
+    "ast_hash": "c4a3c19b808507b0e5dc87a49e7d59e2",
     "semantic_hash": ""
   },
   "src/features/quest_compass.rs": {
@@ -438,9 +438,9 @@
     "semantic_hash": ""
   },
   "src/features/chat_extras.rs": {
-    "mtime": 1798550138.2335975,
-    "seen": 1798550526.7538714,
-    "ast_hash": "0b800d214ccef2c2500e8579ae63fa02",
+    "mtime": 1798554164.4263828,
+    "seen": 1798554877.848725,
+    "ast_hash": "7d1f7d8503cb6d7d3a5d8f36c3b28330",
     "semantic_hash": ""
   },
   "src/features/combat_qol.rs": {
@@ -474,9 +474,9 @@
     "semantic_hash": ""
   },
   "src/features/wynn_menu.rs": {
-    "mtime": 1798550138.2345974,
-    "seen": 1798550526.7539234,
-    "ast_hash": "ec81d4acebeead01118d0b0a7a27d473",
+    "mtime": 1798554789.744273,
+    "seen": 1798554877.8487809,
+    "ast_hash": "b7a0922a71a96e9175b26a7492be565c",
     "semantic_hash": ""
   },
   "src/features/chat_power.rs": {
@@ -492,15 +492,15 @@
     "semantic_hash": ""
   },
   "src/features/content_book.rs": {
-    "mtime": 1798550762.5314794,
-    "seen": 1798550916.6459603,
-    "ast_hash": "cba789ca921aa24bbaee561254de86c6",
+    "mtime": 1798554789.7432728,
+    "seen": 1798554877.848738,
+    "ast_hash": "433df751be660ab1fb273339ddb1fba2",
     "semantic_hash": ""
   },
   "src/features/emote_and_seaskipper.rs": {
-    "mtime": 1798550762.5304794,
-    "seen": 1798550916.6459644,
-    "ast_hash": "70ec1fe3186ad9d586e261f2c64727d5",
+    "mtime": 1798554789.7432728,
+    "seen": 1798554877.848741,
+    "ast_hash": "6886b85cd7e3d4d713f5c517edd5b62b",
     "semantic_hash": ""
   },
   "src/features/streamer_and_info.rs": {
@@ -513,6 +513,24 @@
     "mtime": 1798550762.5314794,
     "seen": 1798550916.6460009,
     "ast_hash": "60f8c7929ab9ac98dcc286c1e4c1e465",
+    "semantic_hash": ""
+  },
+  "src/core/wynntils_cdn.rs": {
+    "mtime": 1798554170.4494586,
+    "seen": 1798554877.8487215,
+    "ast_hash": "f98d46f5cf82bd3e786f33a3c6916ef4",
+    "semantic_hash": ""
+  },
+  "src/features/ui_theme.rs": {
+    "mtime": 1798554164.360382,
+    "seen": 1798554877.8487728,
+    "ast_hash": "0fbefeebde15577245c66204dc83688c",
+    "semantic_hash": ""
+  },
+  "src/features/wynntils_api.rs": {
+    "mtime": 1798554789.763273,
+    "seen": 1798554877.848782,
+    "ast_hash": "3bff735492f4a0a990bcc84b434d219e",
     "semantic_hash": ""
   }
 }
