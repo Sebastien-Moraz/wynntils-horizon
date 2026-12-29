@@ -6,14 +6,12 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 
 ## Phase 0 — Validation terrain Wynncraft
 
-- [ ] **P0-1 — Test de connexion Horizon 26.4.1 sur `play.wynncraft.com`**
-  - Lancer Horizon avec le `.hmod` Phase 1 installé et rejoindre `play.wynncraft.com`.
-  - Vérifier protocole 779, chargement du resource pack serveur, rendu des glyphes PUA et des menus coffres.
+- [x] **P0-1 — Test de connexion Horizon 26.4.1 sur `play.wynncraft.com`**
+  - Validé en live sur `play.wynncraft.net` (monde `EU7`) : détection, API v3 (6 813 items), HUD temps réel, tooltips avec `%` de rolls et tab list fonctionnels.
 - [x] **P0-2 — Commande de capture debug `/wynn dump`**
   - Implémenté `/wynn dump` (client-only) dans `src/core/dump.rs` et `src/features/dump.rs` : écrit dans le dossier temporaire les textes bruts + littéraux Rust `\u{XXXX}` + codepoints hex de l'actionbar, des titres, du scoreboard sidebar, du tab list, des boss bars et de l'item tenu en main.
-  - Les fixtures de régression réelles seront ajoutées en **P0-3** dès réception des captures en jeu.
-- [ ] **P0-3 — Calibration des parseurs Phase 1 sur captures réelles**
-  - Ajuster `src/core/actionbar.rs`, `src/core/sidebar.rs` et `src/core/tab_list.rs` selon les formats réels observés sur Wynncraft (notamment `Territory`/`Area`, `Event`, `Class`/`Level` et états lobby vs en jeu).
+- [x] **P0-3 — Calibration des parseurs Phase 1 sur captures réelles**
+  - Fixture live anonymisée ajoutée dans `tests/fixtures/wynncraft_dump_2026_12_29.txt` ; décodage des coordonnées PUA de l'actionbar et tests de régression sur actionbar, sidebar, items, rolls et préfixes PUA de chat.
 
 ---
 
@@ -42,7 +40,7 @@ Liste actionnable des tâches par phase. Chaque tâche est conçue pour être pr
 - [x] **P2-6 — Verrouillage de slots (Item Lock)**
   - Commande `/wynn lock` persistée en config + blocage du drop via `key_mapping_pre` (`key.drop`).
 - [x] **P2-7 — Recherche dans les conteneurs (`src/core/search.rs`, `src/features/containers.rs`)**
-  - Commandes `/wynn search <query>` (supporte `@mythic`, `rarity:...`, texte libre) et `/wynn search clear` avec surbrillance/assombrissement des slots.
+  - Barre de recherche interactive intégrée aux coffres/inventaires (`Ctrl+F`, clic, bouton `×`, requête conservée entre pages de banque) + commandes `/wynn search <query>` / `/wynn search clear`, avec surbrillance/assombrissement et badges dessinés au-dessus des icônes (`screen_render_foreground`).
 - [x] **P2-8 — Macros de sorts (`src/core/spell_cast.rs`, `src/features/spell_cast.rs`)**
   - Raccourcis Pavé numérique 1-4 / F6-F9 (compatibles AZERTY & QWERTY), séquence inversée Archer, file cadencée par ticks via `ClientHost::click_mapping`, `/wynn spells on|off`.
 - [x] **P2-9 — Masquage optionnel du HUD vanilla (`gui_layer_pre`)**

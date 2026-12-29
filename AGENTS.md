@@ -39,6 +39,20 @@ Ce dépôt est indexé avec `graphify` (`graphify-out/graph.json`).
 - Avant d'explorer à l'aveugle : `graphify query "<question>"`.
 - Après des modifications de code : `graphify update .`.
 
+## Référence Wynntils Java (Artemis)
+
+Le dépôt officiel **Wynntils/Wynntils** est cloné en lecture seule dans `/home/dev/wynntils-java-ref` et entièrement documenté dans `docs/wynntils-ref/` :
+- [docs/wynntils-ref/01-core-handlers-mc.md](docs/wynntils-ref/01-core-handlers-mc.md) : architecture `core/`, 11 `handlers/`, décodage PUA/fonts/spacers (`U+D0000±n`), `mc/mixin/`.
+- [docs/wynntils-ref/02-models-services.md](docs/wynntils-ref/02-models-services.md) : `models/`, `services/` (`itemfilter`, `itemweight`, `mapdata`), formules de rolls (`30–130%` / `70–130%`), APIs externes.
+- [docs/wynntils-ref/03-features-overlays-screens.md](docs/wynntils-ref/03-features-overlays-screens.md) : `features/`, `overlays/` (grille 3×3), `screens/` (recherche conteneur, Trade Market, carte).
+- [docs/wynntils-ref/04-gemini-second-opinion.md](docs/wynntils-ref/04-gemini-second-opinion.md) : analyse d'écart Java ↔ Rust et ordre de refonte recommandé.
+
+**Invariants Wynntils à respecter lors du développement :**
+- **Préserver le style (`StyledText`)** : ne pas réduire `mod_api::Text` en `.plain()` avant le parsing — Wynncraft 2.1+ réutilise les mêmes codepoints PUA entre polices (`font`) et sépare le lore (`tooltip/divider`) ou les menus/canaux par couleur, police et spacers (`U+D0000±n`).
+- **Ne pas re-parser les items chaque frame** : passer par un cache (`ItemCache`) plutôt que re-parser le lore dans `item_icon_draw` / `item_tooltip`.
+- **Conteneurs typés (`ContainerKind`)** : identifier Banque, CharacterBank, BlockBank, Bookshelf, MiscBucket, TradeMarket, LootChest, etc. via le titre stylé + slots, et brancher la recherche typée (`clé:valeur`, `sort:`) sur `&WynnItem`.
+- **Données externes** : ne pas dépendre des services privés Wynntils (Athena/Hades/CDN) sans accord — utiliser l'API publique Wynncraft v3 (paginée sous la limite 8 MiB de `http_get_with_limit`) et des fichiers locaux pour les poids.
+
 ## Documentation & suivi
 
 - [README.md](README.md) : présentation rapide et commandes.
