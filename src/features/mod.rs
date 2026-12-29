@@ -8,6 +8,7 @@ pub mod combat_qol;
 pub mod commands;
 pub mod config_store;
 pub mod containers;
+pub mod content_book;
 pub mod dump;
 pub mod gamepad_nav;
 pub mod hud;
