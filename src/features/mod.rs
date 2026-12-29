@@ -3,6 +3,7 @@
 pub mod api_sync;
 pub mod chat_extras;
 pub mod chat_filter;
+pub mod chat_power;
 pub mod class_trackers;
 pub mod combat_qol;
 pub mod commands;
