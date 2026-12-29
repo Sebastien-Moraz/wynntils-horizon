@@ -12,9 +12,9 @@
     "semantic_hash": ""
   },
   "src/core/mod.rs": {
-    "mtime": 1798541017.9601443,
-    "seen": 1798541076.3667479,
-    "ast_hash": "816eb056d00a0c8054264c7914667f25",
+    "mtime": 1798546919.9988868,
+    "seen": 1798547226.8330493,
+    "ast_hash": "bd3a1edec0b4a42288ceed4c7055023c",
     "semantic_hash": ""
   },
   "src/core/sidebar.rs": {
@@ -24,9 +24,9 @@
     "semantic_hash": ""
   },
   "src/core/state.rs": {
-    "mtime": 1798545773.8823168,
-    "seen": 1798545818.384875,
-    "ast_hash": "7a303d9681c12949bffebcb15bd311e0",
+    "mtime": 1798547155.1048703,
+    "seen": 1798547226.8330681,
+    "ast_hash": "2a05dc4763ffc86b99a197b8144041fb",
     "semantic_hash": ""
   },
   "src/core/tab_list.rs": {
@@ -48,33 +48,33 @@
     "semantic_hash": ""
   },
   "src/features/commands.rs": {
-    "mtime": 1798545773.881317,
-    "seen": 1798545818.3848977,
-    "ast_hash": "e1e59de671009ee9524c8f9e3e949f92",
+    "mtime": 1798547155.4998753,
+    "seen": 1798547226.8330903,
+    "ast_hash": "fd83a8ec1ad89a52dc4543d9d9194fbc",
     "semantic_hash": ""
   },
   "src/features/hud.rs": {
-    "mtime": 1798545654.014784,
-    "seen": 1798545818.384905,
-    "ast_hash": "dc49a2747b995346e62a64828c56c291",
+    "mtime": 1798547179.6381814,
+    "seen": 1798547226.8331177,
+    "ast_hash": "f4b6a8892627a70f6eee8cfc277bdfac",
     "semantic_hash": ""
   },
   "src/features/mod.rs": {
-    "mtime": 1798545654.0307841,
-    "seen": 1798545818.3849096,
-    "ast_hash": "999423daa96617791d3348f98397478e",
+    "mtime": 1798546932.2440422,
+    "seen": 1798547226.8331277,
+    "ast_hash": "11cfc56ad01737f3352445efd1b73004",
     "semantic_hash": ""
   },
   "src/features/sync.rs": {
-    "mtime": 1798542299.7552195,
-    "seen": 1798542367.4819915,
-    "ast_hash": "65bfb7f2fffde7c06ac464333515090c",
+    "mtime": 1798547155.1088703,
+    "seen": 1798547226.8331375,
+    "ast_hash": "7943f28c9bbcca5ae40897b0621034b3",
     "semantic_hash": ""
   },
   "src/lib.rs": {
-    "mtime": 1798545774.3303225,
-    "seen": 1798545818.384928,
-    "ast_hash": "d6f5d948ab8d743640ec10c3d2075e74",
+    "mtime": 1798547180.146188,
+    "seen": 1798547226.8331506,
+    "ast_hash": "13c5acaf254379420f2884364bbaa664",
     "semantic_hash": ""
   },
   "AGENTS.md": {
@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "docs/TASKS.md": {
-    "mtime": 1798545786.5124784,
-    "seen": 1798545818.384939,
-    "ast_hash": "aadfc54841374369b790705ac8760a4e",
+    "mtime": 1798547179.6391814,
+    "seen": 1798547226.833162,
+    "ast_hash": "07d486f0adc7ec4f0238c19ee2e2ef7d",
     "semantic_hash": ""
   },
   "src/core/chat.rs": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "src/features/chat_filter.rs": {
-    "mtime": 1798542326.4015558,
-    "seen": 1798542367.4819741,
-    "ast_hash": "eb4d079a923b74af1dbfd381a7da5a96",
+    "mtime": 1798547155.1068702,
+    "seen": 1798547226.8330882,
+    "ast_hash": "3d722ee0f9a71d188bbd244303b835e6",
     "semantic_hash": ""
   },
   "src/features/config_store.rs": {
@@ -216,9 +216,9 @@
     "semantic_hash": ""
   },
   "src/features/tooltips.rs": {
-    "mtime": 1798543126.88768,
-    "seen": 1798543412.8715248,
-    "ast_hash": "f61743d62e48027a7b19ecb1620f41c0",
+    "mtime": 1798547155.1088703,
+    "seen": 1798547226.8331432,
+    "ast_hash": "5c78c7acc72374ab8e36bb21bfb61319",
     "semantic_hash": ""
   },
   "src/features/world_render.rs": {
@@ -378,9 +378,9 @@
     "semantic_hash": ""
   },
   "src/features/world_map_screen.rs": {
-    "mtime": 1798545773.8833168,
-    "seen": 1798545818.3849247,
-    "ast_hash": "bcdaab369ba4b73f0dedad1f26f32c45",
+    "mtime": 1798547155.1078703,
+    "seen": 1798547226.8331468,
+    "ast_hash": "8cae8b6438c8db8ad79b7fc01923cb50",
     "semantic_hash": ""
   },
   "src/features/live_trackers.rs": {
@@ -399,6 +399,42 @@
     "mtime": 1798545786.5114784,
     "seen": 1798545818.384923,
     "ast_hash": "dd1f40295a83d1dc25e1497f8d31b00a",
+    "semantic_hash": ""
+  },
+  "src/core/png_decode.rs": {
+    "mtime": 1798546919.9988868,
+    "seen": 1798547226.833054,
+    "ast_hash": "d60446652ae582aecbf24595dfec78d5",
+    "semantic_hash": ""
+  },
+  "src/features/item_guide.rs": {
+    "mtime": 1798547155.1068702,
+    "seen": 1798547226.8331196,
+    "ast_hash": "6eea53b81555148211c988fa9409cb42",
+    "semantic_hash": ""
+  },
+  "src/features/lootrun_manager.rs": {
+    "mtime": 1798547179.6371815,
+    "seen": 1798547226.833124,
+    "ast_hash": "af2bd1a3e0a940eaf4b7c000c29f2131",
+    "semantic_hash": ""
+  },
+  "src/features/map_tile_loader.rs": {
+    "mtime": 1798547155.1068702,
+    "seen": 1798547226.8331258,
+    "ast_hash": "c6b573d50a6e4395cfd50727cdbda806",
+    "semantic_hash": ""
+  },
+  "src/features/quest_compass.rs": {
+    "mtime": 1798547179.6381814,
+    "seen": 1798547226.8331313,
+    "ast_hash": "a083297e18e8a3215965109fb7cdfe42",
+    "semantic_hash": ""
+  },
+  "src/features/tm_sales.rs": {
+    "mtime": 1798547155.1058702,
+    "seen": 1798547226.8331413,
+    "ast_hash": "fae42a0221ed8181dc7635889d08c2cc",
     "semantic_hash": ""
   }
 }
