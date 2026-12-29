@@ -11,6 +11,7 @@ pub mod item_weights;
 pub mod items;
 pub mod json;
 pub mod lootrun;
+pub mod map_tiles;
 pub mod overlay_layout;
 pub mod profiles;
 pub mod rolls;
