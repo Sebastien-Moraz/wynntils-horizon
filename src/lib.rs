@@ -28,7 +28,9 @@ use mod_api::{
 use crate::core::chat::{ChatFilter, ChatTab, FilterDecision};
 use crate::core::config::Config;
 use crate::core::containers::ContainerKind;
-use crate::core::emeralds::{EmeraldAmount, RateKind, SessionRateTracker, parse_emerald_pouch};
+use crate::core::emeralds::{
+    EmeraldAmount, EmeraldBaseline, RateKind, SessionRateTracker, parse_emerald_pouch,
+};
 use crate::core::item_cache::ItemCache;
 use crate::core::item_encoding;
 use crate::core::profiles::{ProfileOverrides, ProfileStore};
@@ -41,6 +43,7 @@ use crate::core::waypoints::{Waypoint, WaypointKind, WaypointStore};
 use crate::features::api_sync::ApiSync;
 use crate::features::chat_extras::{
     BombTracker, ChatCoordsTracker, TerritoryAlertTracker, detect_mention, parse_bomb_bell,
+    parse_bomb_expired,
 };
 use crate::features::chat_power::{
     AliasStore, GameNotifications, MessageFilterRules, alias_path, classify_redirect,
@@ -163,7 +166,8 @@ struct Shared {
     profile_class: Option<CharacterClass>,
     trade_market: TradeMarketState,
     emerald_rates: SessionRateTracker,
-    /// The emeralds held when last counted, to tell what was gained since.
+    emerald_baseline: EmeraldBaseline,
+    /// The emeralds held when last counted.
     emeralds_held: Option<u64>,
     session_start: Instant,
     territory_sync: TerritorySync,
@@ -278,6 +282,7 @@ impl Default for Shared {
                 SessionRateTracker::DEFAULT_WINDOW,
                 Duration::ZERO,
             ),
+            emerald_baseline: EmeraldBaseline::default(),
             emeralds_held: None,
             session_start: Instant::now(),
             territory_sync: TerritorySync::load_cached(),
@@ -769,6 +774,11 @@ impl Shared {
         let now_ms = self.now_ms();
         let now_secs = now_ms / 1_000;
         if !from_player {
+            if let Some(kind) = parse_bomb_expired(plain)
+                && let Some(world) = self.state.world()
+            {
+                self.bombs.expire(&kind, world, now_secs);
+            }
             if let Some(bomb) = parse_bomb_bell(plain, now_secs) {
                 self.bombs.prune(now_secs);
                 self.bombs.record(bomb);
@@ -1161,7 +1171,7 @@ impl Shared {
                 .fold(0, u64::saturating_add)
         });
         if let Some(held) = held {
-            let gained = held.saturating_sub(self.emeralds_held.unwrap_or(held));
+            let gained = self.emerald_baseline.observe(held);
             self.emerald_rates.record(RateKind::Emeralds, gained, now);
             self.emeralds_held = Some(held);
         }

@@ -100,6 +100,33 @@ pub fn parse_bomb_bell(plain: &str, now_secs: u64) -> Option<ActiveBomb> {
     })
 }
 
+/// The kind of bomb a `<player>'s <type> Bomb has expired!` line ends, which the server sends
+/// for the player's own world.
+pub fn parse_bomb_expired(plain: &str) -> Option<BombKind> {
+    let line = clean(plain);
+    let (before, _) = line.split_once(" Bomb has expired!")?;
+    // A player's message has their name and a mark in front.
+    if before.contains([':', '<', '>', '➤', '→']) {
+        return None;
+    }
+    let lower = before.to_ascii_lowercase();
+    [
+        "combat xp",
+        "combat experience",
+        "loot",
+        "dungeon",
+        "free dungeon entry",
+        "profession xp",
+        "profession experience",
+        "profession speed",
+        "loot chest",
+        "more chest loot",
+    ]
+    .iter()
+    .find(|name| lower.ends_with(&format!(" {name}")))
+    .map(|name| BombKind::from_name(name))
+}
+
 /// `line` without a leading `[tag]`, if it has that one.
 fn strip_tag<'a>(line: &'a str, tag: &str) -> &'a str {
     line.strip_prefix('[')
@@ -134,6 +161,21 @@ impl BombTracker {
             old.player != bomb.player || old.kind != bomb.kind || old.world != bomb.world
         });
         self.bombs.push(bomb);
+    }
+
+    /// Ends the bomb of `kind` on `world` that was due first, as the server says one has ended.
+    pub fn expire(&mut self, kind: &BombKind, world: &str, now_secs: u64) {
+        self.prune(now_secs);
+        let first = self
+            .bombs
+            .iter()
+            .enumerate()
+            .filter(|(_, bomb)| bomb.kind == *kind && bomb.world.eq_ignore_ascii_case(world))
+            .min_by_key(|(_, bomb)| bomb.expires_at)
+            .map(|(index, _)| index);
+        if let Some(index) = first {
+            self.bombs.remove(index);
+        }
     }
 
     pub fn prune(&mut self, now_secs: u64) {
@@ -593,6 +635,26 @@ mod tests {
         assert_eq!(tracker.active(1600).len(), 1);
         tracker.prune(2200);
         assert_eq!(tracker, BombTracker::new());
+    }
+
+    #[test]
+    fn an_announced_expiry_ends_the_bomb_early() {
+        let mut tracker = BombTracker::new();
+        tracker.record(bomb("A has thrown a Loot Bomb on NA1").unwrap());
+        tracker.record(bomb("B has thrown a Loot Bomb on EU2").unwrap());
+        let line = "A's Loot Bomb has expired! You can buy bombs in the store.";
+        let kind = parse_bomb_expired(line).unwrap();
+        assert_eq!(kind, BombKind::Loot);
+        tracker.expire(&kind, "NA1", 1100);
+        assert_eq!(
+            tracker.hud_summary(1100).as_deref(),
+            Some("Bombs: 1 | Loot EU2 18m 20s")
+        );
+        assert_eq!(
+            parse_bomb_expired("A's Loot Chest Bomb has expired!"),
+            Some(BombKind::LootChest)
+        );
+        assert_eq!(parse_bomb_expired("Bob: A's Loot Bomb has expired!"), None);
     }
 
     #[test]
