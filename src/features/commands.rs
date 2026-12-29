@@ -27,6 +27,9 @@ pub enum WynnCommand {
     SearchClear,
     Search(String),
     ApiRefresh,
+    /// What Wynntils' files hold.
+    Cdn,
+    CdnRefresh,
     Spells(bool),
     WpList,
     WpAdd(String),
@@ -145,6 +148,8 @@ const LITERAL_USAGES: &[&str] = &[
     "wynn search clear",
     "wynn search <query:text>",
     "wynn api refresh",
+    "wynn cdn",
+    "wynn cdn refresh",
     "wynn spells on",
     "wynn spells off",
     "wynn wp list",
@@ -262,6 +267,8 @@ impl WynnCommand {
             ["wynn", "search", "clear"] => Some(Self::SearchClear),
             ["wynn", "search"] => arg.map(|q| Self::Search(q.to_owned())),
             ["wynn", "api", "refresh"] => Some(Self::ApiRefresh),
+            ["wynn", "cdn"] => Some(Self::Cdn),
+            ["wynn", "cdn", "refresh"] => Some(Self::CdnRefresh),
             ["wynn", "spells", "on"] => Some(Self::Spells(true)),
             ["wynn", "spells", "off"] => Some(Self::Spells(false)),
             ["wynn", "wp", "list"] => Some(Self::WpList),
@@ -439,6 +446,33 @@ pub fn emerald_value(id: &str, name: &str) -> u64 {
         ("experience_bottle", "Stack of Liquid Emeralds") => EMERALDS_PER_STX,
         _ => 0,
     }
+}
+
+/// What `/wynn cdn` reports.
+#[derive(Debug, Default)]
+pub struct CdnStatus {
+    /// The places of the map, built-in ones included.
+    pub places: usize,
+    /// The item weightings downloaded.
+    pub weight_profiles: usize,
+    pub loot_pools: usize,
+    pub world_events: usize,
+    /// Why the last download of each file failed, for those that did.
+    pub errors: Vec<String>,
+}
+
+/// The answer to `/wynn cdn`.
+pub fn format_cdn(status: &CdnStatus) -> Vec<String> {
+    let mut lines = vec![
+        format!("Map places: {}", status.places),
+        format!("Item weight profiles: {}", status.weight_profiles),
+        format!(
+            "Loot pools: {}, world events: {}",
+            status.loot_pools, status.world_events
+        ),
+    ];
+    lines.extend(status.errors.iter().map(|error| format!("Failed: {error}")));
+    lines
 }
 
 /// The answer to `/wynn chests`.
@@ -653,6 +687,32 @@ mod tests {
         for line in ["wynn tab", "wynn profile", "wynn profile save"] {
             assert_eq!(parse(line, None), None, "{line}");
         }
+    }
+
+    #[test]
+    fn cdn_paths_and_report() {
+        let parse = |line| WynnCommand::from_parts(&literals(line), None);
+        assert_eq!(parse("wynn cdn"), Some(WynnCommand::Cdn));
+        assert_eq!(parse("wynn cdn refresh"), Some(WynnCommand::CdnRefresh));
+        for usage in ["wynn cdn", "wynn cdn refresh"] {
+            assert!(LITERAL_USAGES.contains(&usage), "{usage}");
+        }
+        let status = CdnStatus {
+            places: 12,
+            weight_profiles: 295,
+            loot_pools: 2,
+            world_events: 3,
+            errors: vec!["maps.json: HTTP 503".to_owned()],
+        };
+        assert_eq!(
+            format_cdn(&status),
+            [
+                "Map places: 12",
+                "Item weight profiles: 295",
+                "Loot pools: 2, world events: 3",
+                "Failed: maps.json: HTTP 503",
+            ]
+        );
     }
 
     #[test]

@@ -33,6 +33,7 @@ use crate::core::emeralds::{
 };
 use crate::core::item_cache::ItemCache;
 use crate::core::item_encoding;
+use crate::core::item_weights::WeightDatabase;
 use crate::core::profiles::{ProfileOverrides, ProfileStore};
 use crate::core::spell_cast::SpellQueue;
 use crate::core::state::{HudView, WynnState};
@@ -40,6 +41,7 @@ use crate::core::styled_text::StyledText;
 use crate::core::tab_list::CharacterClass;
 use crate::core::text_strip::clean;
 use crate::core::waypoints::{Waypoint, WaypointKind, WaypointStore};
+use crate::core::world_map::{Viewport, WorldMap};
 use crate::features::api_sync::ApiSync;
 use crate::features::chat_extras::{
     BombTracker, ChatCoordsTracker, TerritoryAlertTracker, detect_mention, parse_bomb_bell,
@@ -84,6 +86,7 @@ use crate::features::ws_sync::{PeerMember, WsSync};
 use crate::features::wynn_menu::{
     MenuAction, WynnMenuScreen, export_config_file, import_config_file,
 };
+use crate::features::wynntils_api::WynntilsApi;
 use crate::features::{
     chat_filter, config_store, containers, dump, hud, spell_cast, sync, tooltips, world_render,
 };
@@ -141,6 +144,12 @@ struct Shared {
     state: WynnState,
     config: Config,
     api_sync: ApiSync,
+    wynntils_api: WynntilsApi,
+    /// The item weightings the tooltips score with, to which Wynntils' are added.
+    weight_db: WeightDatabase,
+    /// The built-in places and Wynntils'. Only its places are used: the map screen has its own
+    /// camera.
+    cdn_map: WorldMap,
     spell_queue: SpellQueue,
     search: ContainerSearch,
     items: ItemCache,
@@ -257,6 +266,12 @@ impl Default for Shared {
             state,
             config,
             api_sync,
+            wynntils_api: WynntilsApi::default(),
+            weight_db: WeightDatabase::default(),
+            cdn_map: WorldMap::new(Viewport {
+                width: 0.0,
+                height: 0.0,
+            }),
             spell_queue,
             search: ContainerSearch::default(),
             items: ItemCache::default(),
@@ -337,6 +352,23 @@ impl Shared {
     fn refresh_waypoints(&mut self) {
         self.waypoints.show_pois = self.config.show_pois;
         self.active_waypoints = self.waypoints.all_active();
+    }
+
+    /// Takes what Wynntils' files brought, if anything.
+    fn apply_cdn(&mut self) {
+        self.wynntils_api
+            .apply_to_state(&mut self.cdn_map, &mut self.weight_db);
+    }
+
+    /// The answer to `/wynn cdn`.
+    fn cdn_lines(&mut self) -> Vec<String> {
+        commands::format_cdn(&commands::CdnStatus {
+            places: self.cdn_map.pois().len(),
+            weight_profiles: self.weight_db.len(),
+            loot_pools: self.wynntils_api.loot_pools().len(),
+            world_events: self.wynntils_api.world_events().len(),
+            errors: self.wynntils_api.errors(),
+        })
     }
 
     fn save_config(&mut self) {
@@ -1324,6 +1356,8 @@ impl Hooks for WynntilsMod {
         if shared.state.on_wynncraft() {
             shared.api_sync.ensure_loaded(host);
             shared.territory_sync.ensure_loaded(host);
+            shared.wynntils_api.tick(host);
+            shared.apply_cdn();
             let now_ms = shared.now_ms();
             let death = shared.live_trackers.on_tick_vitals(
                 shared.state.health(),
@@ -1420,6 +1454,10 @@ impl Hooks for WynntilsMod {
         let notices = {
             let mut shared = self.shared();
             if shared.map_tiles.on_http_response(event) {
+                return;
+            }
+            if shared.wynntils_api.on_http_response(event) {
+                shared.apply_cdn();
                 return;
             }
             let items = shared.api_sync.handle_response(event);
@@ -1562,7 +1600,13 @@ impl Hooks for WynntilsMod {
             return;
         }
         if shared.config.tooltip_rolls {
-            tooltips::enrich(host, event, &shared.api_sync.db, &mut shared.items);
+            tooltips::enrich(
+                host,
+                event,
+                &shared.api_sync.db,
+                &shared.weight_db,
+                &mut shared.items,
+            );
         }
         if tooltips::is_unidentified(host, event.stack) {
             // Read only once, even if it can't be: it is large.
@@ -2052,6 +2096,11 @@ impl Hooks for WynntilsMod {
                     Ok(()) => vec!["Fetching Wynncraft API v3 item database...".to_owned()],
                     Err(err) => vec![format!("API refresh failed: {err}")],
                 }
+            }
+            WynnCommand::Cdn => self.shared().cdn_lines(),
+            WynnCommand::CdnRefresh => {
+                self.shared().wynntils_api.sync();
+                vec!["Wynntils data will be downloaded again while on Wynncraft".to_owned()]
             }
             WynnCommand::Spells(on) => {
                 let mut shared = self.shared();

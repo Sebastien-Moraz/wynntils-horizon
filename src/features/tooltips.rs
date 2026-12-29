@@ -99,13 +99,14 @@ pub fn enrich(
     host: &dyn ClientHost,
     event: &mut ItemTooltipEvent<'_>,
     db: &ItemDatabase,
+    weights: &WeightDatabase,
     items: &mut ItemCache,
 ) {
     // Its plain form is made from this one, so there is none to fall back to.
     let Some(hovered) = ItemSource::new(host, event.stack) else {
         return;
     };
-    enrich_item(event.lines, &hovered, db, items);
+    enrich_item(event.lines, &hovered, db, weights, items);
 
     if !is_shift_down(host) {
         return;
@@ -135,10 +136,11 @@ fn enrich_item(
     lines: &mut Vec<(Text, u32)>,
     source: &ItemSource,
     db: &ItemDatabase,
+    weights: &WeightDatabase,
     items: &mut ItemCache,
 ) {
     if let Some(item) = source.parse(items) {
-        enrich_lines(lines, item, &source.lore, db);
+        enrich_lines(lines, item, &source.lore, db, weights);
     }
 }
 
@@ -238,7 +240,13 @@ fn append_comparison(
 }
 
 /// `lines` is the whole tooltip, name first, of `item`, which was read from this `lore`.
-fn enrich_lines(lines: &mut Vec<(Text, u32)>, item: &WynnItem, lore: &[Text], db: &ItemDatabase) {
+fn enrich_lines(
+    lines: &mut Vec<(Text, u32)>,
+    item: &WynnItem,
+    lore: &[Text],
+    db: &ItemDatabase,
+    weights: &WeightDatabase,
+) {
     if !item.identified {
         return;
     }
@@ -266,8 +274,7 @@ fn enrich_lines(lines: &mut Vec<(Text, u32)>, item: &WynnItem, lore: &[Text], db
         append(title, format!(" [{percent:.1}%]"), quality);
     }
 
-    // Empty, so this only has the built-in presets.
-    let weights = WeightDatabase::default();
+    // The built-in presets stand in for an item that `weights` doesn't have.
     for profile in weights.profiles_for(&item.name) {
         if let Some(percent) = weighted_score(item, db, profile) {
             let mut line = Text::literal("");
@@ -544,7 +551,8 @@ mod tests {
     fn enrich_as(lines: &mut Vec<(Text, u32)>, name: &str, lore: &[Text], database: &str) {
         let db = ItemDatabase::from_api_v3_json(database).unwrap();
         let source = source("id", name, lore.to_vec());
-        enrich_item(lines, &source, &db, &mut ItemCache::default());
+        let weights = WeightDatabase::default();
+        enrich_item(lines, &source, &db, &weights, &mut ItemCache::default());
     }
 
     fn enriched(name: &str, extra: &[&str], lore: &[String]) -> Vec<(Text, u32)> {
@@ -577,6 +585,26 @@ mod tests {
         let title = &lines[0].0;
         assert_eq!(title.style, TextStyle::default());
         assert_eq!(title.children[0].style.color.as_deref(), Some("#FFAA00"));
+    }
+
+    #[test]
+    fn scores_with_the_shared_weights() {
+        let db = ItemDatabase::from_api_v3_json(DATABASE).unwrap();
+        let mut weights = WeightDatabase::default();
+        weights
+            .merge_athena_json(r#"{"nori": {"Warp": {"Main": {"walkSpeed": 1.0}}}}"#)
+            .unwrap();
+        let mut items = ItemCache::default();
+        let mut lines = tooltip(NAME, &[], &lore());
+        let hovered = source("id", NAME, texts(&lore()));
+        enrich_item(&mut lines, &hovered, &db, &weights, &mut items);
+        let lines = plain(&lines);
+        assert_eq!(lines.last().unwrap(), "Weight (Main (Nori)): 100.0%");
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.starts_with("Weight (Default)"))
+        );
     }
 
     #[test]
