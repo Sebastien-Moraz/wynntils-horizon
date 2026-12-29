@@ -9,6 +9,7 @@ pub mod config_store;
 pub mod containers;
 pub mod dump;
 pub mod hud;
+pub mod inventory_extras;
 pub mod item_guide;
 pub mod live_trackers;
 pub mod lootrun_manager;
