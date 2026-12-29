@@ -6,6 +6,7 @@ pub mod chat;
 pub mod config;
 pub mod containers;
 pub mod dump;
+pub mod emeralds;
 pub mod item_cache;
 pub mod item_weights;
 pub mod items;
