@@ -11,6 +11,7 @@ pub mod config_store;
 pub mod containers;
 pub mod content_book;
 pub mod dump;
+pub mod emote_and_seaskipper;
 pub mod gamepad_nav;
 pub mod hud;
 pub mod inventory_extras;
