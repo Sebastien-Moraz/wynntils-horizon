@@ -12,6 +12,7 @@ pub mod overlay_editor;
 pub mod spell_cast;
 pub mod styled_text;
 pub mod sync;
+pub mod territory_sync;
 pub mod tooltips;
 pub mod world_map_screen;
 pub mod world_render;
