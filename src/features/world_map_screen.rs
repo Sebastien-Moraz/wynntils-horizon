@@ -3,9 +3,6 @@
 //! The camera and the layer filter come from [`crate::core::world_map`]. A screen pixel is a GUI
 //! pixel, the map is north up and covers the whole window.
 
-// Until `lib.rs` wires the screen.
-#![allow(dead_code)]
-
 use mod_api::{DrawContext, Flow, ScreenView};
 
 use crate::core::map_tiles::{TileGrid, WorldRect as TileBounds};
@@ -80,6 +77,7 @@ impl WorldMapScreen {
     }
 
     /// The shown layers; "POIs" are [`MapLayer::Cities`].
+    #[allow(dead_code)] // Only tests call it so far.
     pub fn filter_mut(&mut self) -> &mut PoiFilter {
         &mut self.filter
     }

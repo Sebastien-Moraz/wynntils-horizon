@@ -68,6 +68,7 @@ impl Row<'_> {
 }
 
 /// Draws the panel in the top left corner, as tall as what it shows.
+#[cfg_attr(not(test), allow(dead_code))] // The game draws by layout.
 pub fn draw(draw: &mut dyn DrawContext, view: &HudView) {
     let mut rows = status_rows(view);
     rows.extend(
@@ -96,7 +97,6 @@ pub fn draw(draw: &mut dyn DrawContext, view: &HudView) {
 /// A panel is only as large as its content, against the side of its box the overlay is anchored
 /// to. Lines too long for the box are wrapped, and what still doesn't fit is cut. Overlays the
 /// view has no data for, such as the buffs for now, draw nothing.
-#[allow(dead_code)] // Until the settings hold a layout.
 pub fn draw_with_layout(draw: &mut dyn DrawContext, view: &HudView, layout: &[OverlaySpec]) {
     let viewport = draw.size();
     for spec in layout.iter().filter(|spec| spec.enabled) {

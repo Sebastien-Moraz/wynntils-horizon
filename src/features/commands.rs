@@ -7,10 +7,13 @@ use mod_api::{Command, CommandArgumentValue, CommandInvocation};
 use crate::core::chat::ChatTab;
 use crate::core::chest_tracker::{ChestStats, ChestTier};
 use crate::core::combat::CombatTracker;
-use crate::core::emeralds::{EmeraldAmount, RateKind, SessionRateTracker};
+use crate::core::emeralds::{
+    EMERALDS_PER_EB, EMERALDS_PER_LE, EMERALDS_PER_STX, EmeraldAmount, RateKind, SessionRateTracker,
+};
 use crate::core::profiles::ProfileStore;
 use crate::core::state::WynnState;
 use crate::core::territories::TerritoryIndex;
+use crate::core::text_strip;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WynnCommand {
@@ -33,8 +36,8 @@ pub enum WynnCommand {
     /// The tab as typed, so that an unknown one is answered here: see [`parse_chat_tab`].
     ChatTab(String),
     ProfileList,
-    ProfileSave(#[allow(dead_code)] String),
-    ProfileLoad(#[allow(dead_code)] String),
+    ProfileSave(String),
+    ProfileLoad(String),
     Chests,
     Dps,
     Emeralds,
@@ -167,8 +170,19 @@ pub fn parse_chat_tab(name: &str) -> Option<ChatTab> {
     })
 }
 
+/// The emeralds one item of a currency stack is worth; 0 for any other item.
+pub fn emerald_value(id: &str, name: &str) -> u64 {
+    let item = id.rsplit(':').next().unwrap_or(id);
+    match (item, text_strip::clean(name).as_str()) {
+        ("emerald", "Emerald") => 1,
+        ("emerald_block", "Emerald Block") => EMERALDS_PER_EB,
+        ("experience_bottle", "Liquid Emerald") => EMERALDS_PER_LE,
+        ("experience_bottle", "Stack of Liquid Emeralds") => EMERALDS_PER_STX,
+        _ => 0,
+    }
+}
+
 /// The answer to `/wynn chests`.
-#[allow(dead_code)] // Until `lib.rs` holds the tracker.
 pub fn format_chests(stats: &ChestStats) -> Vec<String> {
     let [t1, t2, t3, t4, reward] = ChestTier::ALL.map(|tier| stats.count(tier));
     let mut lines = vec![
@@ -191,7 +205,6 @@ pub fn format_chests(stats: &ChestStats) -> Vec<String> {
 }
 
 /// The answer to `/wynn dps`. `now_ms` is on the clock the tracker records with.
-#[allow(dead_code)] // Until `lib.rs` holds the tracker.
 pub fn format_dps(tracker: &CombatTracker, now_ms: u64) -> Vec<String> {
     if tracker.total_damage() == 0 && tracker.total_healing() == 0 && tracker.kills() == 0 {
         return vec!["No combat recorded yet".to_owned()];
@@ -213,7 +226,6 @@ pub fn format_dps(tracker: &CombatTracker, now_ms: u64) -> Vec<String> {
 }
 
 /// The answer to `/wynn emeralds`: what is `held`, if known, and what the session gained.
-#[allow(dead_code)] // Until `lib.rs` holds the tracker.
 pub fn format_emeralds(
     held: Option<EmeraldAmount>,
     session: &SessionRateTracker,
@@ -234,7 +246,6 @@ pub fn format_emeralds(
 }
 
 /// The answer to `/wynn territory`.
-#[allow(dead_code)] // Until `lib.rs` holds the territories.
 pub fn format_territory(index: &TerritoryIndex, player_pos: Option<[f64; 3]>) -> Vec<String> {
     if index.territories().is_empty() {
         return vec!["Territory data not loaded".to_owned()];
@@ -257,7 +268,6 @@ pub fn format_territory(index: &TerritoryIndex, player_pos: Option<[f64; 3]>) ->
 }
 
 /// The answer to `/wynn profile list`, the `active` profile marked.
-#[allow(dead_code)] // Until `lib.rs` holds the profiles.
 pub fn format_profiles(store: &ProfileStore, active: Option<&str>) -> Vec<String> {
     // The store doesn't list its names, but it writes one `name = "…"` line per profile.
     let lines: Vec<String> = store
@@ -460,6 +470,21 @@ mod tests {
                 "Damage: 1000, healing: 200, kills: 1",
             ]
         );
+    }
+
+    #[test]
+    fn emerald_values() {
+        assert_eq!(emerald_value("minecraft:emerald", "§aEmerald"), 1);
+        assert_eq!(
+            emerald_value("minecraft:emerald_block", "Emerald Block"),
+            64
+        );
+        assert_eq!(
+            emerald_value("minecraft:experience_bottle", "Liquid Emerald"),
+            4096
+        );
+        assert_eq!(emerald_value("minecraft:emerald", "Quest Token"), 0);
+        assert_eq!(emerald_value("minecraft:stone", "Emerald"), 0);
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod core;
 mod features;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use mod_api::{
     ClientChatReceivedEvent, ClientHost, ClientHttpResponseEvent, ClientTickPostEvent,
@@ -16,23 +17,44 @@ use mod_api::{
     RegisterClientCommandsEvent, RegisterHudElementsEvent, RegistrationContext,
     RenderLevelStageEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenRenderForegroundEvent, ScreenRenderPostEvent, ScreenRenderPreEvent, Text,
+    ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderForegroundEvent,
+    ScreenRenderPostEvent, ScreenRenderPreEvent, Text,
 };
 
 use crate::core::chat::{ChatFilter, ChatTab, FilterDecision};
+use crate::core::chest_tracker::ChestStats;
+use crate::core::combat::CombatTracker;
 use crate::core::config::Config;
+use crate::core::emeralds::{EmeraldAmount, RateKind, SessionRateTracker};
 use crate::core::item_cache::ItemCache;
 use crate::core::lootrun::LootrunPath;
+use crate::core::profiles::{ProfileOverrides, ProfileStore};
 use crate::core::spell_cast::SpellQueue;
 use crate::core::state::WynnState;
+use crate::core::territories::TerritoryIndex;
 use crate::core::waypoints::{Waypoint, WaypointKind, WaypointStore};
 use crate::features::api_sync::ApiSync;
 use crate::features::commands::{self, WynnCommand};
 use crate::features::containers::ContainerSearch;
+use crate::features::overlay_editor::{self, HudEditorScreen};
 use crate::features::styled_text::from_mod_text;
+use crate::features::world_map_screen::{MOD_ID, MapAction, WorldMapScreen};
 use crate::features::{
     chat_filter, config_store, containers, dump, hud, spell_cast, sync, tooltips, world_render,
 };
+
+/// A standing player's eyes above their feet.
+const EYE_HEIGHT: f64 = 1.62;
+const PROFILES_FILE: &str = "profiles.toml";
+
+/// Which of the mod's screens is on Horizon's mod screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ActiveModScreen {
+    #[default]
+    None,
+    HudEditor,
+    WorldMap,
+}
 
 struct Shared {
     state: WynnState,
@@ -47,6 +69,24 @@ struct Shared {
     chat_filter: ChatFilter,
     ticks: u64,
     last_overlay_chat: Option<String>,
+    active_screen: ActiveModScreen,
+    /// Opened on the next tick: the chat screen is still up while a command runs.
+    pending_screen: ActiveModScreen,
+    hud_editor: HudEditorScreen,
+    world_map: WorldMapScreen,
+    last_viewport: [f32; 2],
+    /// Lines for the chat from hooks that can't write to it.
+    notices: Vec<String>,
+    active_chat_tab: ChatTab,
+    profiles: ProfileStore,
+    active_profile: Option<String>,
+    chest_stats: ChestStats,
+    combat: CombatTracker,
+    emerald_rates: SessionRateTracker,
+    /// The emeralds held when last counted, to tell what was gained since.
+    emeralds_held: Option<u64>,
+    session_start: Instant,
+    territories: TerritoryIndex,
 }
 
 impl Default for Shared {
@@ -80,6 +120,24 @@ impl Default for Shared {
             chat_filter: ChatFilter::default(),
             ticks: 0,
             last_overlay_chat: None,
+            active_screen: ActiveModScreen::None,
+            pending_screen: ActiveModScreen::None,
+            hud_editor: HudEditorScreen::new(overlay_editor::load_layout()),
+            world_map: WorldMapScreen::default(),
+            last_viewport: [0.0, 0.0],
+            notices: Vec::new(),
+            active_chat_tab: ChatTab::All,
+            profiles: load_profiles(),
+            active_profile: None,
+            chest_stats: ChestStats::default(),
+            combat: CombatTracker::default(),
+            emerald_rates: SessionRateTracker::new(
+                SessionRateTracker::DEFAULT_WINDOW,
+                Duration::ZERO,
+            ),
+            emeralds_held: None,
+            session_start: Instant::now(),
+            territories: TerritoryIndex::default(),
         }
     }
 }
@@ -95,6 +153,118 @@ impl Shared {
         self.config.waypoints = self.waypoints.custom.clone();
         let _ = config_store::save(&self.config);
     }
+
+    /// The mod's screen the player is looking at, if it is one of ours.
+    fn screen_of(&self, host: &dyn ClientHost) -> ActiveModScreen {
+        if host.mod_screen() == Some(MOD_ID) {
+            self.active_screen
+        } else {
+            ActiveModScreen::None
+        }
+    }
+
+    fn open_pending_screen(&mut self, host: &mut dyn ClientHost) {
+        let screen = std::mem::take(&mut self.pending_screen);
+        if screen == ActiveModScreen::None {
+            return;
+        }
+        if host.mod_screen_open(MOD_ID) {
+            self.active_screen = screen;
+        } else {
+            self.notices.push("Couldn't open the screen".to_owned());
+        }
+    }
+
+    fn map_action(&mut self, host: &dyn ClientHost, action: MapAction) {
+        let MapAction::AddWaypoint { name, x, z } = action;
+        let y = player_position(host).map_or(64, |[_, y, _]| y.floor() as i32);
+        self.notices
+            .push(format!("Waypoint '{name}' added at ({x}, {y}, {z})"));
+        self.waypoints
+            .add_custom(Waypoint::new(name, x, y, z, WaypointKind::Custom));
+        self.refresh_waypoints();
+        self.save_config();
+    }
+
+    fn save_profile(&mut self, name: String) -> String {
+        let presets = self.profiles.get(&name);
+        let overrides = ProfileOverrides {
+            spell_macros_enabled: Some(self.config.spell_macros_enabled),
+            hud_enabled: Some(self.state.hud_enabled()),
+            hide_vanilla_hud: Some(self.config.hide_vanilla_hud),
+            hud_x: Some(self.config.hud_x),
+            hud_y: Some(self.config.hud_y),
+            locked_slots: Some(self.config.locked_slots.clone()),
+            search_presets: presets.and_then(|profile| profile.search_presets.clone()),
+        };
+        self.profiles.insert(name.clone(), overrides);
+        self.active_profile = Some(name.clone());
+        match save_profiles(&self.profiles) {
+            Ok(()) => format!("Profile '{name}' saved"),
+            Err(err) => format!("Profile '{name}' not saved to disk: {err}"),
+        }
+    }
+
+    fn load_profile(&mut self, name: String) -> String {
+        if self.profiles.get(&name).is_none() {
+            return format!("No profile named '{name}'");
+        }
+        // `save_config` reads the HUD's switch from the state.
+        self.config.hud_enabled = self.state.hud_enabled();
+        self.config = self.profiles.resolve(&self.config, Some(&name));
+        self.state.set_hud_enabled(self.config.hud_enabled);
+        if !self.config.spell_macros_enabled {
+            self.spell_queue.clear();
+        }
+        self.refresh_waypoints();
+        self.save_config();
+        let answer = format!("Profile '{name}' loaded");
+        self.active_profile = Some(name);
+        answer
+    }
+
+    /// Counts the emeralds carried, records what was gained since the last count and reports.
+    fn emeralds(&mut self, host: &dyn ClientHost) -> Vec<String> {
+        let now = self.session_start.elapsed();
+        let held = host.local_inventory().map(|slots| {
+            slots
+                .iter()
+                .flatten()
+                .filter_map(|stack| {
+                    let name = stack.display_name_plain(host)?;
+                    let value = commands::emerald_value(&stack.item().id(host), &name);
+                    Some(value.saturating_mul(u64::from(stack.count())))
+                })
+                .fold(0, u64::saturating_add)
+        });
+        if let Some(held) = held {
+            let gained = held.saturating_sub(self.emeralds_held.unwrap_or(held));
+            self.emerald_rates.record(RateKind::Emeralds, gained, now);
+            self.emeralds_held = Some(held);
+        }
+        commands::format_emeralds(held.map(EmeraldAmount), &self.emerald_rates, now)
+    }
+}
+
+/// Where the player stands, from the camera: screen hooks are given no player position. In third
+/// person it is the camera's place, a few blocks off.
+fn player_position(host: &dyn ClientHost) -> Option<[f64; 3]> {
+    host.camera()
+        .map(|camera| camera.position)
+        .map(|[x, y, z]| [x, y - EYE_HEIGHT, z])
+}
+
+fn load_profiles() -> ProfileStore {
+    std::fs::read_to_string(config_store::data_dir().join(PROFILES_FILE)).map_or_else(
+        |_| ProfileStore::default(),
+        |toml| ProfileStore::from_toml(&toml),
+    )
+}
+
+fn save_profiles(profiles: &ProfileStore) -> std::io::Result<()> {
+    let dir = config_store::data_dir();
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join(PROFILES_FILE), profiles.to_toml())
 }
 
 #[derive(Default)]
@@ -121,6 +291,11 @@ impl Hooks for WynntilsMod {
             shared.spell_queue.clear();
         }
         shared.ticks = shared.ticks.wrapping_add(1);
+        shared.open_pending_screen(host);
+        for line in shared.notices.drain(..) {
+            // Short lines, which are never refused.
+            let _ = host.chat_line(Text::literal(format!("[Wynntils] {line}")));
+        }
     }
 
     fn client_chat_received(
@@ -139,8 +314,8 @@ impl Hooks for WynntilsMod {
             return Flow::Continue;
         }
         if shared.state.on_wynncraft() {
-            let result =
-                chat_filter::process_styled(event.message, &mut shared.chat_filter, ChatTab::All);
+            let tab = shared.active_chat_tab;
+            let result = chat_filter::process_styled(event.message, &mut shared.chat_filter, tab);
             match result.decision {
                 FilterDecision::Hide => return Flow::Cancel,
                 FilterDecision::Collapse { count } => {
@@ -198,9 +373,14 @@ impl Hooks for WynntilsMod {
         if event.layer != hud::ELEMENT || host.debug_overlay_visible() {
             return;
         }
-        let view = self.shared().state.hud();
-        if let Some(view) = view {
-            hud::draw(event.draw, &view);
+        let mut shared = self.shared();
+        shared.last_viewport = event.draw.size();
+        // The editor draws its own preview.
+        if shared.screen_of(host) == ActiveModScreen::HudEditor {
+            return;
+        }
+        if let Some(view) = shared.state.hud() {
+            hud::draw_with_layout(event.draw, &view, shared.hud_editor.layout());
         }
     }
 
@@ -243,38 +423,128 @@ impl Hooks for WynntilsMod {
         }
     }
 
-    fn screen_render_post(&self, _: &dyn ClientHost, _: &mut ScreenRenderPostEvent<'_>) {
-        self.shared().search.end_frame();
+    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        let shared = &mut *self.shared();
+        shared.search.end_frame();
+        match shared.screen_of(host) {
+            ActiveModScreen::None => {}
+            ActiveModScreen::HudEditor => {
+                shared.last_viewport = event.draw.size();
+                let view = shared.state.hud();
+                shared
+                    .hud_editor
+                    .draw(event.draw, event.screen, view.as_deref());
+            }
+            ActiveModScreen::WorldMap => {
+                shared.last_viewport = event.draw.size();
+                shared.world_map.draw(
+                    event.draw,
+                    event.screen,
+                    player_position(host),
+                    host.local_rotation().map(|[yaw, _]| yaw),
+                    &shared.active_waypoints,
+                    &shared.territories,
+                );
+            }
+        }
     }
 
     fn screen_mouse_button_pressed_pre(
         &self,
-        _: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut ScreenMouseButtonPressedPreEvent<'_>,
     ) -> Flow {
-        let mut shared = self.shared();
+        let shared = &mut *self.shared();
+        let (mouse, viewport) = (event.screen.mouse, shared.last_viewport);
+        match shared.screen_of(host) {
+            ActiveModScreen::HudEditor => {
+                return shared
+                    .hud_editor
+                    .mouse_pressed(mouse, event.button, viewport);
+            }
+            ActiveModScreen::WorldMap => {
+                let (flow, action) = shared
+                    .world_map
+                    .mouse_pressed(mouse, event.button, viewport);
+                if let Some(action) = action {
+                    shared.map_action(host, action);
+                }
+                return flow;
+            }
+            ActiveModScreen::None => {}
+        }
         if shared.state.on_wynncraft() {
-            return shared
-                .search
-                .mouse_pressed(event.screen.mouse, event.button);
+            return shared.search.mouse_pressed(mouse, event.button);
         }
         Flow::Continue
     }
 
+    fn screen_mouse_dragged_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseDraggedPreEvent<'_>,
+    ) -> Flow {
+        let shared = &mut *self.shared();
+        let (mouse, viewport) = (event.screen.mouse, shared.last_viewport);
+        match shared.screen_of(host) {
+            ActiveModScreen::HudEditor => {
+                shared
+                    .hud_editor
+                    .mouse_dragged(mouse, event.button, viewport)
+            }
+            ActiveModScreen::WorldMap => {
+                shared
+                    .world_map
+                    .mouse_dragged(mouse, event.button, viewport)
+            }
+            ActiveModScreen::None => Flow::Continue,
+        }
+    }
+
     fn screen_mouse_button_released_pre(
         &self,
-        _: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
     ) -> Flow {
-        self.shared().search.mouse_released(event.button)
+        let shared = &mut *self.shared();
+        match shared.screen_of(host) {
+            ActiveModScreen::HudEditor => shared.hud_editor.mouse_released(event.button),
+            ActiveModScreen::WorldMap => shared.world_map.mouse_released(event.button),
+            ActiveModScreen::None => shared.search.mouse_released(event.button),
+        }
+    }
+
+    fn screen_mouse_scrolled_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        let shared = &mut *self.shared();
+        if shared.screen_of(host) != ActiveModScreen::WorldMap {
+            return Flow::Continue;
+        }
+        let viewport = shared.last_viewport;
+        shared
+            .world_map
+            .mouse_scrolled(event.screen.mouse, event.scroll[1], viewport)
     }
 
     fn screen_key_pressed_pre(
         &self,
-        _: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
-        let mut shared = self.shared();
+        let shared = &mut *self.shared();
+        match shared.screen_of(host) {
+            ActiveModScreen::HudEditor => {
+                return shared.hud_editor.key_pressed(event.key, event.modifiers);
+            }
+            ActiveModScreen::WorldMap => {
+                let player = player_position(host);
+                return shared.world_map.key_pressed(event.key, player);
+            }
+            ActiveModScreen::None => {}
+        }
         if shared.state.on_wynncraft() {
             let search = &mut shared.search;
             return search.key_pressed(event.screen, event.key, event.modifiers);
@@ -295,7 +565,13 @@ impl Hooks for WynntilsMod {
     }
 
     fn screen_closing(&self, _: &dyn ClientHost, _: &mut ScreenClosingEvent<'_>) {
-        self.shared().search.screen_closed();
+        let mut shared = self.shared();
+        shared.search.screen_closed();
+        // Not gated on `mod_screen`, which may no longer name the screen being replaced.
+        if shared.active_screen == ActiveModScreen::HudEditor && shared.hud_editor.take_dirty() {
+            let _ = overlay_editor::save_layout(shared.hud_editor.layout());
+        }
+        shared.active_screen = ActiveModScreen::None;
     }
 
     fn key_mapping_pre(
@@ -467,6 +743,41 @@ impl Hooks for WynntilsMod {
                 } else {
                     "Built-in Wynncraft city POIs hidden".to_owned()
                 }]
+            }
+            WynnCommand::Map => {
+                let mut shared = self.shared();
+                shared.world_map.open_at(Some(invocation.position));
+                shared.pending_screen = ActiveModScreen::WorldMap;
+                Vec::new()
+            }
+            WynnCommand::HudEdit => {
+                self.shared().pending_screen = ActiveModScreen::HudEditor;
+                Vec::new()
+            }
+            WynnCommand::ChatTab(raw) => {
+                let mut shared = self.shared();
+                if let Some(tab) = commands::parse_chat_tab(&raw) {
+                    shared.active_chat_tab = tab;
+                    vec![format!("Chat tab: {}", raw.to_ascii_lowercase())]
+                } else {
+                    WynnCommand::ChatTab(raw).run_state(&mut shared.state)
+                }
+            }
+            WynnCommand::ProfileList => {
+                let shared = self.shared();
+                commands::format_profiles(&shared.profiles, shared.active_profile.as_deref())
+            }
+            WynnCommand::ProfileSave(name) => vec![self.shared().save_profile(name)],
+            WynnCommand::ProfileLoad(name) => vec![self.shared().load_profile(name)],
+            WynnCommand::Chests => commands::format_chests(&self.shared().chest_stats),
+            WynnCommand::Dps => {
+                let shared = self.shared();
+                let now_ms = shared.session_start.elapsed().as_millis() as u64;
+                commands::format_dps(&shared.combat, now_ms)
+            }
+            WynnCommand::Emeralds => self.shared().emeralds(host),
+            WynnCommand::Territory => {
+                commands::format_territory(&self.shared().territories, Some(invocation.position))
             }
             other => {
                 let mut shared = self.shared();

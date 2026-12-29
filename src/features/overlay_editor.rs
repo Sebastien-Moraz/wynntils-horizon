@@ -4,7 +4,6 @@
 //!
 //! The screen only edits. Whoever opens it saves with [`save_layout`] when
 //! [`HudEditorScreen::take_dirty`] says so. Escape is left to the game, which closes the screen.
-#![allow(dead_code)] // Until `lib.rs` opens the screen.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -96,6 +95,7 @@ impl HudEditorScreen {
     }
 
     /// The layout, to change from outside the screen. It counts as a change to save.
+    #[allow(dead_code)] // Only tests call it so far.
     pub fn layout_mut(&mut self) -> &mut OverlayLayout {
         self.dirty = true;
         self.drag_button = None;
@@ -103,6 +103,7 @@ impl HudEditorScreen {
     }
 
     /// Replaces the layout by one that needs no saving, such as a freshly loaded one.
+    #[allow(dead_code)] // Only tests call it so far.
     pub fn set_layout(&mut self, layout: OverlayLayout) {
         *self = Self::new(layout);
     }
