@@ -1,8 +1,16 @@
 //! `/wynn`, run on the client: nothing is sent to the server.
 
+use std::time::Duration;
+
 use mod_api::{Command, CommandArgumentValue, CommandInvocation};
 
+use crate::core::chat::ChatTab;
+use crate::core::chest_tracker::{ChestStats, ChestTier};
+use crate::core::combat::CombatTracker;
+use crate::core::emeralds::{EmeraldAmount, RateKind, SessionRateTracker};
+use crate::core::profiles::ProfileStore;
 use crate::core::state::WynnState;
+use crate::core::territories::TerritoryIndex;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WynnCommand {
@@ -20,6 +28,17 @@ pub enum WynnCommand {
     WpAdd(String),
     WpRemove(String),
     WpPois(bool),
+    Map,
+    HudEdit,
+    /// The tab as typed, so that an unknown one is answered here: see [`parse_chat_tab`].
+    ChatTab(String),
+    ProfileList,
+    ProfileSave(#[allow(dead_code)] String),
+    ProfileLoad(#[allow(dead_code)] String),
+    Chests,
+    Dps,
+    Emeralds,
+    Territory,
 }
 
 const LITERAL_USAGES: &[&str] = &[
@@ -41,6 +60,16 @@ const LITERAL_USAGES: &[&str] = &[
     "wynn wp remove <name:word>",
     "wynn wp pois on",
     "wynn wp pois off",
+    "wynn map",
+    "wynn hud edit",
+    "wynn tab <tab:word>",
+    "wynn profile list",
+    "wynn profile save <name:word>",
+    "wynn profile <name:word>",
+    "wynn chests",
+    "wynn dps",
+    "wynn emeralds",
+    "wynn territory",
 ];
 
 pub fn register(commands: &mut Vec<Command>) {
@@ -82,6 +111,16 @@ impl WynnCommand {
             ["wynn", "wp", "remove"] => arg.map(|name| Self::WpRemove(name.to_owned())),
             ["wynn", "wp", "pois", "on"] => Some(Self::WpPois(true)),
             ["wynn", "wp", "pois", "off"] => Some(Self::WpPois(false)),
+            ["wynn", "map"] => Some(Self::Map),
+            ["wynn", "hud", "edit"] => Some(Self::HudEdit),
+            ["wynn", "tab"] => arg.map(|tab| Self::ChatTab(tab.to_owned())),
+            ["wynn", "profile", "list"] => Some(Self::ProfileList),
+            ["wynn", "profile", "save"] => arg.map(|name| Self::ProfileSave(name.to_owned())),
+            ["wynn", "profile"] => arg.map(|name| Self::ProfileLoad(name.to_owned())),
+            ["wynn", "chests"] => Some(Self::Chests),
+            ["wynn", "dps"] => Some(Self::Dps),
+            ["wynn", "emeralds"] => Some(Self::Emeralds),
+            ["wynn", "territory"] => Some(Self::Territory),
             _ => None,
         }
     }
@@ -107,14 +146,161 @@ impl WynnCommand {
                     .to_owned(),
                 ]
             }
+            Self::ChatTab(name) if parse_chat_tab(&name).is_none() => vec![format!(
+                "Unknown chat tab '{name}': use all, guild, party, whispers, loot or system"
+            )],
             _ => Vec::new(),
         }
     }
 }
 
+/// The chat tab `/wynn tab` names, in any letter case.
+pub fn parse_chat_tab(name: &str) -> Option<ChatTab> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "all" => ChatTab::All,
+        "guild" => ChatTab::Guild,
+        "party" => ChatTab::Party,
+        "whispers" => ChatTab::Whispers,
+        "loot" => ChatTab::LootCombat,
+        "system" => ChatTab::System,
+        _ => return None,
+    })
+}
+
+/// The answer to `/wynn chests`.
+#[allow(dead_code)] // Until `lib.rs` holds the tracker.
+pub fn format_chests(stats: &ChestStats) -> Vec<String> {
+    let [t1, t2, t3, t4, reward] = ChestTier::ALL.map(|tier| stats.count(tier));
+    let mut lines = vec![
+        format!("Chests opened: {}", stats.total_chests()),
+        format!("Tier I: {t1}, II: {t2}, III: {t3}, IV: {t4}, rewards: {reward}"),
+        format!("Dry streak: {}", stats.dry_streak()),
+    ];
+    if let Some(find) = stats.mythics().last() {
+        lines.push(format!(
+            "Mythics: {}, last: {} (after {} chests)",
+            stats.mythics().len(),
+            find.name,
+            find.dry_streak
+        ));
+    }
+    if let (Some(best), Some(worst)) = (stats.best_dry_streak(), stats.worst_dry_streak()) {
+        lines.push(format!("Best streak: {best}, worst: {worst}"));
+    }
+    lines
+}
+
+/// The answer to `/wynn dps`. `now_ms` is on the clock the tracker records with.
+#[allow(dead_code)] // Until `lib.rs` holds the tracker.
+pub fn format_dps(tracker: &CombatTracker, now_ms: u64) -> Vec<String> {
+    if tracker.total_damage() == 0 && tracker.total_healing() == 0 && tracker.kills() == 0 {
+        return vec!["No combat recorded yet".to_owned()];
+    }
+    vec![
+        format!(
+            "DPS: {:.0} (peak {:.0}), HPS: {:.0}",
+            tracker.dps(now_ms),
+            tracker.peak_dps(),
+            tracker.hps(now_ms)
+        ),
+        format!(
+            "Damage: {}, healing: {}, kills: {}",
+            tracker.total_damage(),
+            tracker.total_healing(),
+            tracker.kills()
+        ),
+    ]
+}
+
+/// The answer to `/wynn emeralds`: what is `held`, if known, and what the session gained.
+#[allow(dead_code)] // Until `lib.rs` holds the tracker.
+pub fn format_emeralds(
+    held: Option<EmeraldAmount>,
+    session: &SessionRateTracker,
+    now: Duration,
+) -> Vec<String> {
+    // Whole emeralds, rounded down.
+    let per_hour = EmeraldAmount(session.per_hour(RateKind::Emeralds, now) as u64);
+    let mut lines = Vec::new();
+    if let Some(held) = held {
+        lines.push(format!("Emeralds held: {}", held.full()));
+    }
+    lines.push(format!(
+        "Gained this session: {} ({}/h)",
+        EmeraldAmount(session.total(RateKind::Emeralds)).full(),
+        per_hour.compact()
+    ));
+    lines
+}
+
+/// The answer to `/wynn territory`.
+#[allow(dead_code)] // Until `lib.rs` holds the territories.
+pub fn format_territory(index: &TerritoryIndex, player_pos: Option<[f64; 3]>) -> Vec<String> {
+    if index.territories().is_empty() {
+        return vec!["Territory data not loaded".to_owned()];
+    }
+    let Some([x, _, z]) = player_pos.filter(|pos| pos.iter().all(|v| v.is_finite())) else {
+        return vec!["Position unknown".to_owned()];
+    };
+    let Some(territory) = index.find_at(x.floor() as i32, z.floor() as i32) else {
+        return vec!["Not in a territory".to_owned()];
+    };
+    let owner = if territory.guild_name.is_empty() {
+        "Unclaimed".to_owned()
+    } else {
+        format!(
+            "Held by {} [{}]",
+            territory.guild_name, territory.guild_prefix
+        )
+    };
+    vec![format!("Territory: {}", territory.name), owner]
+}
+
+/// The answer to `/wynn profile list`, the `active` profile marked.
+#[allow(dead_code)] // Until `lib.rs` holds the profiles.
+pub fn format_profiles(store: &ProfileStore, active: Option<&str>) -> Vec<String> {
+    // The store doesn't list its names, but it writes one `name = "…"` line per profile.
+    let lines: Vec<String> = store
+        .to_toml()
+        .lines()
+        .filter_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"'))
+        .map(|quoted| {
+            let name = unescape(quoted);
+            let mark = if active == Some(name.as_str()) {
+                " (active)"
+            } else {
+                ""
+            };
+            format!("- {name}{mark}")
+        })
+        .collect();
+    if lines.is_empty() {
+        return vec!["No profiles: /wynn profile save <name>".to_owned()];
+    }
+    std::iter::once("Profiles:".to_owned())
+        .chain(lines)
+        .collect()
+}
+
+/// Undoes the escapes of [`ProfileStore::to_toml`]: `\"` and `\\`. Control characters stay
+/// escaped, as chat couldn't show them.
+fn unescape(quoted: &str) -> String {
+    let mut chars = quoted.chars().peekable();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        let escaped = (c == '\\')
+            .then(|| chars.next_if(|&next| matches!(next, '"' | '\\')))
+            .flatten();
+        out.push(escaped.unwrap_or(c));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::profiles::ProfileOverrides;
+    use crate::core::territories::Territory;
 
     fn literals(line: &str) -> Vec<String> {
         line.split(' ').map(str::to_owned).collect()
@@ -160,5 +346,195 @@ mod tests {
         assert!(state.hud().is_some());
         assert_eq!(WynnCommand::ToggleHud.run_state(&mut state), ["HUD off"]);
         assert!(state.hud().is_none());
+    }
+
+    #[test]
+    fn tracker_and_profile_paths() {
+        let parse = |line, arg| WynnCommand::from_parts(&literals(line), arg);
+        for (line, command) in [
+            ("wynn map", WynnCommand::Map),
+            ("wynn hud edit", WynnCommand::HudEdit),
+            ("wynn profile list", WynnCommand::ProfileList),
+            ("wynn chests", WynnCommand::Chests),
+            ("wynn dps", WynnCommand::Dps),
+            ("wynn emeralds", WynnCommand::Emeralds),
+            ("wynn territory", WynnCommand::Territory),
+        ] {
+            assert_eq!(parse(line, None), Some(command), "{line}");
+        }
+        assert_eq!(
+            parse("wynn tab", Some("foo")),
+            Some(WynnCommand::ChatTab("foo".into()))
+        );
+        assert_eq!(
+            parse("wynn profile save", Some("war")),
+            Some(WynnCommand::ProfileSave("war".into()))
+        );
+        assert_eq!(
+            parse("wynn profile", Some("war")),
+            Some(WynnCommand::ProfileLoad("war".into()))
+        );
+        for line in ["wynn tab", "wynn profile", "wynn profile save"] {
+            assert_eq!(parse(line, None), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn every_usage_parses() {
+        for usage in LITERAL_USAGES {
+            let path: Vec<String> = usage
+                .split(' ')
+                .take_while(|word| !word.starts_with('<'))
+                .map(str::to_owned)
+                .collect();
+            let arg = usage.contains('<').then_some("x");
+            assert!(WynnCommand::from_parts(&path, arg).is_some(), "{usage}");
+        }
+    }
+
+    #[test]
+    fn chat_tabs() {
+        for (name, tab) in [
+            ("all", ChatTab::All),
+            ("Guild", ChatTab::Guild),
+            ("PARTY", ChatTab::Party),
+            ("whispers", ChatTab::Whispers),
+            ("loot", ChatTab::LootCombat),
+            ("system", ChatTab::System),
+        ] {
+            assert_eq!(parse_chat_tab(name), Some(tab), "{name}");
+        }
+        assert_eq!(parse_chat_tab("foo"), None);
+
+        let mut state = WynnState::default();
+        let answer = WynnCommand::ChatTab("foo".into()).run_state(&mut state);
+        assert_eq!(
+            answer,
+            ["Unknown chat tab 'foo': use all, guild, party, whispers, loot or system"]
+        );
+        assert!(
+            WynnCommand::ChatTab("guild".into())
+                .run_state(&mut state)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn chest_lines() {
+        let mut stats = ChestStats::default();
+        assert_eq!(
+            format_chests(&stats),
+            [
+                "Chests opened: 0",
+                "Tier I: 0, II: 0, III: 0, IV: 0, rewards: 0",
+                "Dry streak: 0",
+            ]
+        );
+        stats.record_chest(ChestTier::Tier3);
+        stats.record_chest(ChestTier::Tier4);
+        stats.record_mythic("Warp", 1);
+        stats.record_chest(ChestTier::RewardChest);
+        assert_eq!(
+            format_chests(&stats),
+            [
+                "Chests opened: 3",
+                "Tier I: 0, II: 0, III: 1, IV: 1, rewards: 1",
+                "Dry streak: 1",
+                "Mythics: 1, last: Warp (after 2 chests)",
+                "Best streak: 2, worst: 2",
+            ]
+        );
+    }
+
+    #[test]
+    fn dps_lines() {
+        let mut combat = CombatTracker::default();
+        assert_eq!(format_dps(&combat, 0), ["No combat recorded yet"]);
+        combat.record_damage(1_000, 10_000);
+        combat.record_healing(200, 10_000);
+        combat.record_kill(10_000);
+        assert_eq!(
+            format_dps(&combat, 10_000),
+            [
+                "DPS: 1000 (peak 1000), HPS: 200",
+                "Damage: 1000, healing: 200, kills: 1",
+            ]
+        );
+    }
+
+    #[test]
+    fn emerald_lines() {
+        let start = Duration::ZERO;
+        let mut session = SessionRateTracker::new(SessionRateTracker::DEFAULT_WINDOW, start);
+        assert_eq!(
+            format_emeralds(None, &session, start),
+            ["Gained this session: 0e (0e/h)"]
+        );
+        session.record(RateKind::Emeralds, 128, start);
+        assert_eq!(
+            format_emeralds(Some(EmeraldAmount(4097)), &session, Duration::from_secs(60)),
+            [
+                "Emeralds held: 1le 1e",
+                "Gained this session: 2eb (1le 56eb/h)",
+            ]
+        );
+    }
+
+    #[test]
+    fn territory_lines() {
+        let here = Some([5.5, 64.0, -0.5]);
+        assert_eq!(
+            format_territory(&TerritoryIndex::default(), here),
+            ["Territory data not loaded"]
+        );
+        let mut territory = Territory {
+            name: "Ragni".into(),
+            guild_name: "Avicia".into(),
+            guild_prefix: "AVO".into(),
+            color_rgb: 0,
+            start_x: 0,
+            start_z: -10,
+            end_x: 10,
+            end_z: 10,
+            acquired_iso: String::new(),
+        };
+        let index = TerritoryIndex::new(vec![territory.clone()]);
+        assert_eq!(
+            format_territory(&index, here),
+            ["Territory: Ragni", "Held by Avicia [AVO]"]
+        );
+        assert_eq!(
+            format_territory(&index, Some([11.0, 0.0, 0.0])),
+            ["Not in a territory"]
+        );
+        assert_eq!(format_territory(&index, None), ["Position unknown"]);
+        assert_eq!(
+            format_territory(&index, Some([f64::NAN, 0.0, 0.0])),
+            ["Position unknown"]
+        );
+        territory.guild_name.clear();
+        assert_eq!(
+            format_territory(&TerritoryIndex::new(vec![territory]), here),
+            ["Territory: Ragni", "Unclaimed"]
+        );
+    }
+
+    #[test]
+    fn profile_lines() {
+        let mut store = ProfileStore::default();
+        assert_eq!(
+            format_profiles(&store, None),
+            ["No profiles: /wynn profile save <name>"]
+        );
+        let presets = ProfileOverrides {
+            search_presets: Some(vec!["name = \"x\"".into()]),
+            ..ProfileOverrides::default()
+        };
+        store.insert("war", presets);
+        store.insert("a \"b\" \\c", ProfileOverrides::default());
+        assert_eq!(
+            format_profiles(&store, Some("war")),
+            ["Profiles:", "- a \"b\" \\c", "- war (active)"]
+        );
     }
 }
