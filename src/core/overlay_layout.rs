@@ -187,21 +187,47 @@ impl OverlaySpec {
     }
 }
 
-/// The built-in overlays where Wynntils puts their counterparts, bottom-most first. Sizes are
-/// reduced so that nothing overlaps on a 480×270 GUI (1080p at GUI scale 4).
+/// What Wynncraft's coordinate and compass banner takes of the top right corner.
+pub const NATIVE_BANNER_HEIGHT: f32 = 38.0;
+/// What Wynncraft's health and mana bars, its spell indicator and the hotbar take of the bottom.
+pub const NATIVE_BARS_HEIGHT: f32 = 72.0;
+
+/// The built-in overlays, bottom-most first, clear of Wynncraft's own HUD. Nothing overlaps on a
+/// 480×270 GUI (1080p at GUI scale 4).
+///
+/// The status overlay repeats what Wynncraft's bars show, so it is hidden until it is turned on in
+/// the editor, and then sits right above them.
 pub fn default_layout() -> Vec<OverlaySpec> {
+    const QUEST_TOP: f32 = NATIVE_BANNER_HEIGHT + 4.0;
+    const ROOM_FOR_6_LINES: f32 = 76.0;
+    let mut status = OverlaySpec::new(
+        STATUS,
+        Anchor::BottomCenter,
+        [0.0, -NATIVE_BARS_HEIGHT - 4.0],
+        [118.0, 42.0],
+    );
+    status.enabled = false;
     vec![
         // Clear of Horizon's FPS counter in the top left corner.
         OverlaySpec::new(MINIMAP, Anchor::TopLeft, [5.0, 18.0], [100.0, 100.0]),
-        // Above the hotbar and the vanilla bars.
-        OverlaySpec::new(STATUS, Anchor::BottomCenter, [0.0, -67.0], [116.0, 66.0]),
-        OverlaySpec::new(QUEST, Anchor::TopRight, [-5.0, 5.0], [170.0, 50.0]),
-        OverlaySpec::new(BUFFS, Anchor::TopRight, [-5.0, 55.0], [170.0, 100.0]),
+        status,
+        OverlaySpec::new(
+            QUEST,
+            Anchor::TopRight,
+            [-5.0, QUEST_TOP],
+            [170.0, ROOM_FOR_6_LINES],
+        ),
+        OverlaySpec::new(
+            BUFFS,
+            Anchor::TopRight,
+            [-5.0, QUEST_TOP + ROOM_FOR_6_LINES + 2.0],
+            [170.0, ROOM_FOR_6_LINES],
+        ),
         OverlaySpec::new(LOOTRUN, Anchor::MiddleLeft, [5.0, 40.0], [130.0, 60.0]),
         // Wynntils has it on the left, where it would cover the lootrun overlay and the chat.
-        OverlaySpec::new(RAID, Anchor::MiddleRight, [-5.0, 55.0], [130.0, 60.0]),
-        OverlaySpec::new(DPS, Anchor::BottomRight, [-5.0, -25.0], [100.0, 20.0]),
-        OverlaySpec::new(EMERALDS, Anchor::BottomRight, [-5.0, -5.0], [100.0, 15.0]),
+        OverlaySpec::new(RAID, Anchor::BottomRight, [-5.0, -42.0], [130.0, 28.0]),
+        OverlaySpec::new(DPS, Anchor::BottomRight, [-5.0, -23.0], [100.0, 16.0]),
+        OverlaySpec::new(EMERALDS, Anchor::BottomRight, [-5.0, -5.0], [100.0, 16.0]),
     ]
 }
 
@@ -914,6 +940,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn default_layout_is_clear_of_the_native_hud() {
+        let layout = default_layout();
+        for view in [VIEW, [640.0, 360.0], [960.0, 540.0]] {
+            let [width, height] = view;
+            let native = [
+                [width - 170.0, 0.0, 170.0, NATIVE_BANNER_HEIGHT],
+                [
+                    width / 2.0 - 100.0,
+                    height - NATIVE_BARS_HEIGHT,
+                    200.0,
+                    NATIVE_BARS_HEIGHT,
+                ],
+            ];
+            for spec in &layout {
+                let [x, y, w, h] = spec.resolve_rect(view);
+                for [nx, ny, nw, nh] in native {
+                    let apart = x + w <= nx || nx + nw <= x || y + h <= ny || ny + nh <= y;
+                    assert!(apart, "{} covers the native HUD on {view:?}", spec.id);
+                }
+            }
+        }
+        let rect = |id: &str| {
+            let spec = layout.iter().find(|spec| spec.id == id).unwrap();
+            spec.resolve_rect(VIEW)
+        };
+        assert_eq!(rect(QUEST), [305.0, 42.0, 170.0, 76.0]);
+        assert_eq!(rect(STATUS), [181.0, 152.0, 118.0, 42.0]);
+        // Only the bars Wynncraft draws itself are off.
+        let hidden: Vec<&str> = layout
+            .iter()
+            .filter(|spec| !spec.enabled)
+            .map(|spec| spec.id.as_str())
+            .collect();
+        assert_eq!(hidden, [STATUS]);
     }
 
     #[test]

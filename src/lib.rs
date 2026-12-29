@@ -1469,6 +1469,12 @@ impl Hooks for WynntilsMod {
             let vignettes = &mut shared.vignettes;
             draw_vignettes(event.draw, width, height, &shared.state, now_ms, vignettes);
         }
+        world_render::draw_waypoint_labels(
+            host,
+            event.draw,
+            &shared.active_waypoints,
+            shared.state.on_wynncraft() && shared.config.show_waypoints_3d,
+        );
         let Some(view) = shared.hud_view() else {
             return;
         };

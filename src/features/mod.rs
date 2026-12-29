@@ -30,6 +30,7 @@ pub mod territory_sync;
 pub mod tm_sales;
 pub mod tooltips;
 pub mod trade_market_ui;
+pub mod ui_theme;
 pub mod war_tracker;
 pub mod world_map_screen;
 pub mod world_render;

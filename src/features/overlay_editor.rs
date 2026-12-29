@@ -324,12 +324,12 @@ mod tests {
     use mod_api::GuiClipRefusal;
 
     use super::*;
-    use crate::core::overlay_layout::{Anchor, DPS, QUEST, default_layout};
+    use crate::core::overlay_layout::{Anchor, DPS, QUEST, STATUS, default_layout};
     use crate::core::state::Bar;
 
     const VIEW: [f32; 2] = [480.0, 270.0];
-    /// Inside the quest overlay of the default layout, at (305, 5) and 170×50.
-    const ON_QUEST: [f32; 2] = [390.0, 30.0];
+    /// Inside the quest overlay of the default layout, at (305, 42) and 170×76.
+    const ON_QUEST: [f32; 2] = [390.0, 80.0];
 
     fn screen() -> HudEditorScreen {
         HudEditorScreen::new(default_layout())
@@ -383,8 +383,8 @@ mod tests {
     #[test]
     fn dragging_moves_and_reanchors() {
         let mut screen = screen();
-        drag(&mut screen, ON_QUEST, [90.0, 230.0]);
-        assert_eq!(rect(&screen, QUEST), [5.0, 205.0, 170.0, 50.0]);
+        drag(&mut screen, ON_QUEST, [90.0, 220.0]);
+        assert_eq!(rect(&screen, QUEST), [5.0, 182.0, 170.0, 76.0]);
         assert_eq!(spec(&screen, QUEST).anchor, Anchor::BottomLeft);
         assert!(screen.take_dirty());
         assert!(!screen.take_dirty());
@@ -411,8 +411,8 @@ mod tests {
     fn a_corner_of_the_selection_resizes() {
         let mut screen = screen();
         click(&mut screen, ON_QUEST);
-        drag(&mut screen, [305.0, 55.0], [285.0, 75.0]);
-        assert_eq!(rect(&screen, QUEST), [285.0, 5.0, 190.0, 70.0]);
+        drag(&mut screen, [305.0, 118.0], [285.0, 138.0]);
+        assert_eq!(rect(&screen, QUEST), [285.0, 42.0, 190.0, 96.0]);
         assert!(screen.take_dirty());
     }
 
@@ -454,7 +454,7 @@ mod tests {
         click(&mut screen, ON_QUEST);
         assert_eq!(key(&mut screen, "left"), Flow::Cancel);
         assert_eq!(key(&mut screen, "down"), Flow::Cancel);
-        assert_eq!(rect(&screen, QUEST), [304.0, 6.0, 170.0, 50.0]);
+        assert_eq!(rect(&screen, QUEST), [304.0, 43.0, 170.0, 76.0]);
         screen.take_dirty();
 
         assert_eq!(key(&mut screen, "r"), Flow::Cancel);
@@ -481,7 +481,7 @@ mod tests {
         assert!(screen.take_dirty());
 
         key(&mut screen, "left");
-        assert_eq!(rect(&screen, QUEST), [289.0, 5.0, 170.0, 50.0]);
+        assert_eq!(rect(&screen, QUEST), [289.0, 42.0, 170.0, 76.0]);
 
         screen.set_layout(default_layout());
         assert!(!screen.take_dirty());
@@ -525,6 +525,9 @@ mod tests {
         click(&mut screen, ON_QUEST);
         key(&mut screen, "h");
         click(&mut screen, [430.0, 235.0]);
+        // Hidden by default.
+        let status = screen.layout_mut().iter_mut().find(|s| s.id == STATUS);
+        status.unwrap().enabled = true;
         let view = HudView {
             health: Some(Bar {
                 label: "50/100".into(),

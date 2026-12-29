@@ -9,6 +9,7 @@ use mod_api::{DrawContext, GuiLayerPlacement, HudElement};
 use crate::core::actionbar::{Element, MeterKind};
 use crate::core::overlay_layout::{self, OverlaySpec};
 use crate::core::state::{Bar, HudView};
+use crate::features::ui_theme::{self, Progress, fade};
 
 pub const ELEMENT: &str = "wynntils_horizon:status";
 /// The panel shows with the hotbar, so F1 and hidden HUDs hide it too.
@@ -17,21 +18,21 @@ const PARENT: &str = "minecraft:hotbar";
 const MARGIN: f32 = 4.0;
 /// Clear of Horizon's FPS counter in the top left corner.
 const TOP_MARGIN: f32 = 18.0;
-const PADDING: f32 = 3.0;
-const BAR_WIDTH: f32 = 110.0;
+/// Clear of the card's frame.
+const PADDING_X: f32 = 5.0;
+const PADDING_Y: f32 = 3.0;
+const BAR_WIDTH: f32 = 108.0;
 const BAR_HEIGHT: f32 = 11.0;
 const LINE_HEIGHT: f32 = 10.0;
 const GAP: f32 = 2.0;
 
-const BACKGROUND: u32 = 0x7800_0000;
-const TRACK: u32 = 0xA018_1818;
-const HEALTH: u32 = 0xFFC8_2F36;
-const MANA: u32 = 0xFF2F_7FD0;
-const TEXT: u32 = 0xFFFF_FFFF;
-const SPELL_TEXT: u32 = 0xFFFF_E070;
-const BADGE_TEXT: u32 = 0xFFB8_E8B0;
-const TRACKER_TEXT: u32 = 0xFF80_D8FF;
-const ALERT_TEXT: u32 = 0xFFFF_7070;
+const HEALTH: u32 = ui_theme::BAR_HEALTH;
+const MANA: u32 = ui_theme::BAR_MANA;
+const TEXT: u32 = ui_theme::TEXT_PRIMARY;
+const SPELL_TEXT: u32 = ui_theme::TEXT_GOLD;
+const BADGE_TEXT: u32 = ui_theme::TEXT_SUCCESS;
+const TRACKER_TEXT: u32 = ui_theme::TEXT_INFO;
+const ALERT_TEXT: u32 = ui_theme::TEXT_ALERT;
 
 /// Vanilla HUD layers that can be hidden when the Wynntils HUD replaces them.
 const VANILLA_LAYERS: [&str; 5] = [
@@ -122,13 +123,13 @@ pub fn draw(draw: &mut dyn DrawContext, view: &HudView) {
 
     let [width, height] = content_size(draw, &rows);
     // A long quest name is cut at the screen's middle, clear of the boss bars.
-    let room = (draw.size()[0] / 2.0 - MARGIN - PADDING * 2.0).max(BAR_WIDTH);
+    let room = (draw.size()[0] / 2.0 - MARGIN - PADDING_X * 2.0).max(BAR_WIDTH);
     let width = width.max(BAR_WIDTH).min(room);
     let panel = [
         MARGIN,
         TOP_MARGIN,
-        width + PADDING * 2.0,
-        height + PADDING * 2.0,
+        width + PADDING_X * 2.0,
+        height + PADDING_Y * 2.0,
     ];
     draw_panel(draw, panel, &rows, 1.0, 1.0);
 }
@@ -136,7 +137,7 @@ pub fn draw(draw: &mut dyn DrawContext, view: &HudView) {
 /// Draws each enabled overlay of `layout` that has something to show, in the order of the layout.
 ///
 /// A panel is only as large as its content, against the side of its box the overlay is anchored
-/// to. Lines too long for the box are wrapped, and what still doesn't fit is cut; the damage and
+/// to. Lines too long for the box are wrapped, and the rows that still don't fit are left out; the damage and
 /// emerald overlays are a single line, shrunk to the box instead. Overlays without data draw
 /// nothing.
 pub fn draw_with_layout(draw: &mut dyn DrawContext, view: &HudView, layout: &[OverlaySpec]) {
@@ -167,15 +168,15 @@ pub fn draw_with_layout_extras(
             overlay_layout::DPS | overlay_layout::EMERALDS
         );
         if !single_line {
-            rows = wrap_rows(draw, rows, box_width / scale - PADDING * 2.0);
+            rows = wrap_rows(draw, rows, box_width / scale - PADDING_X * 2.0);
         }
 
         let [width, height] = content_size(draw, &rows);
         if single_line {
-            scale = scale.min(box_width / (width + PADDING * 2.0));
+            scale = scale.min(box_width / (width + PADDING_X * 2.0));
         }
-        let width = ((width + PADDING * 2.0) * scale).min(box_width);
-        let height = ((height + PADDING * 2.0) * scale).min(box_height);
+        let width = ((width + PADDING_X * 2.0) * scale).min(box_width);
+        let height = ((height + PADDING_Y * 2.0) * scale).min(box_height);
         // Anchors go row by row through the 3×3 grid: 0, 1 and 2 are start, middle and end.
         let cell = spec.anchor as usize;
         let align = |slack: f32, step: usize| slack * step as f32 / 2.0;
@@ -199,12 +200,12 @@ pub fn draw_notifications(draw: &mut dyn DrawContext, lines: &[String]) {
     let room = (width - 360.0).clamp(BAR_WIDTH, 300.0);
     let rows = wrap_rows(draw, text_rows(lines, SPELL_TEXT), room);
     let [rows_width, rows_height] = content_size(draw, &rows);
-    let panel_width = rows_width + PADDING * 2.0;
+    let panel_width = rows_width + PADDING_X * 2.0;
     let panel = [
         ((width - panel_width) / 2.0).floor(),
         (height / 6.0).floor(),
         panel_width,
-        rows_height + PADDING * 2.0,
+        rows_height + PADDING_Y * 2.0,
     ];
     draw_panel(draw, panel, &rows, 1.0, 1.0);
 }
@@ -329,9 +330,9 @@ fn buff_rows<'a>(view: &'a HudView, extras: &HudExtras<'a>) -> Vec<Row<'a>> {
     }
     if let Some(meter) = view.meter {
         let name = match meter.kind {
-            MeterKind::Sprint => "Sprint",
+            // A full or empty plain meter doesn't say which it is; out of water, it is the sprint.
+            MeterKind::Sprint | MeterKind::Either => "Sprint",
             MeterKind::Breath => "Breath",
-            MeterKind::Either => "Meter",
         };
         let line = format!("{name} {}/{}", meter.gauge.current, meter.gauge.max);
         rows.push(Row::line(line, TRACKER_TEXT));
@@ -401,38 +402,23 @@ fn chest_line(extras: &HudExtras<'_>) -> Option<String> {
     }
 }
 
-/// Breaks lines wider than `room` at spaces. A single word that is too wide stays whole.
+/// Breaks lines wider than `room`, as [`ui_theme::wrap_text`] does.
 fn wrap_rows<'a>(draw: &dyn DrawContext, rows: Vec<Row<'a>>, room: f32) -> Vec<Row<'a>> {
+    let measure = |text: &str| draw.text_width(text);
     let mut wrapped = Vec::with_capacity(rows.len());
     for row in rows {
-        let (text, color) = match row {
-            Row::Line(Cow::Borrowed(text), color) => (text, color),
+        match row {
+            Row::Line(Cow::Borrowed(text), color) => {
+                let lines = ui_theme::wrap_text(text, room, measure);
+                wrapped.extend(lines.map(|line| Row::line(line, color)));
+            }
             // An owned line is only copied when it has to be broken.
-            Row::Line(Cow::Owned(text), color) if draw.text_width(&text) > room => {
-                let pieces = wrap_rows(draw, vec![Row::line(text.as_str(), color)], room);
-                // Lines only, so nothing keeps borrowing `text`.
-                wrapped.extend(pieces.into_iter().filter_map(|piece| match piece {
-                    Row::Line(line, color) => Some(Row::line(line.into_owned(), color)),
-                    Row::Bar(..) => None,
-                }));
-                continue;
+            Row::Line(Cow::Owned(text), color) if measure(&text) > room => {
+                let lines = ui_theme::wrap_text(&text, room, measure);
+                wrapped.extend(lines.map(|line| Row::line(line.to_owned(), color)));
             }
-            row => {
-                wrapped.push(row);
-                continue;
-            }
-        };
-        // `end` is the last break that fits in the row begun at `start`.
-        let (mut start, mut end) = (0, 0);
-        let breaks = text.match_indices(' ').map(|(at, _)| at);
-        for at in breaks.chain([text.len()]) {
-            if end > start && draw.text_width(&text[start..at]) > room {
-                wrapped.push(Row::line(&text[start..end], color));
-                start = end + 1;
-            }
-            end = at;
+            row => wrapped.push(row),
         }
-        wrapped.push(Row::line(&text[start..], color));
     }
     wrapped
 }
@@ -445,7 +431,7 @@ fn content_size(draw: &dyn DrawContext, rows: &[Row<'_>]) -> [f32; 2] {
     })
 }
 
-/// Draws `rows` from the top of `panel`, cut to it.
+/// Draws `rows` from the top of a card at `panel`, leaving out those past its bottom.
 fn draw_panel(
     draw: &mut dyn DrawContext,
     panel: [f32; 4],
@@ -453,45 +439,38 @@ fn draw_panel(
     scale: f32,
     opacity: f32,
 ) {
-    draw.fill(panel, fade(BACKGROUND, opacity));
+    ui_theme::draw_card_faded(draw, panel, opacity);
     if draw.push_clip(panel).is_err() {
         return;
     }
-    let x = panel[0] + PADDING * scale;
-    let mut y = panel[1] + PADDING * scale;
-    for row in rows {
+    let x = panel[0] + PADDING_X * scale;
+    let mut y = panel[1] + PADDING_Y * scale;
+    // Half a pixel for rounding.
+    let bottom = panel[1] + panel[3] - PADDING_Y * scale + 0.5;
+    for (index, row) in rows.iter().enumerate() {
+        let height = row.size(draw)[1] * scale;
+        // A box too low for a single row still shows a part of it.
+        if index > 0 && y + height > bottom {
+            break;
+        }
         match *row {
-            Row::Bar(bar, color) => draw_bar(draw, bar, [x, y], color, scale, opacity),
+            Row::Bar(bar, color) => {
+                let progress = Progress {
+                    fraction: bar.fraction,
+                    color,
+                    label: &bar.label,
+                };
+                let rect = [x, y, BAR_WIDTH * scale, height];
+                ui_theme::draw_progress_bar(draw, rect, progress, opacity);
+            }
             Row::Line(ref line, color) => {
                 draw.text_scaled(line, [x, y + scale], fade(color, opacity), true, scale);
             }
         }
-        y += (row.size(draw)[1] + GAP) * scale;
+        y += height + GAP * scale;
     }
     // Only fails when no clip is open, and ours is.
     let _ = draw.pop_clip();
-}
-
-fn draw_bar(
-    draw: &mut dyn DrawContext,
-    bar: &Bar,
-    [x, y]: [f32; 2],
-    color: u32,
-    scale: f32,
-    opacity: f32,
-) {
-    let [width, height] = [BAR_WIDTH * scale, BAR_HEIGHT * scale];
-    draw.fill([x, y, width, height], fade(TRACK, opacity));
-    draw.fill([x, y, width * bar.fraction, height], fade(color, opacity));
-    let label_x = x + ((width - draw.text_width(&bar.label) * scale) / 2.0).floor();
-    let label_at = [label_x, y + 2.0 * scale];
-    draw.text_scaled(&bar.label, label_at, fade(TEXT, opacity), true, scale);
-}
-
-/// `argb` with its alpha multiplied by `opacity`.
-fn fade(argb: u32, opacity: f32) -> u32 {
-    let alpha = ((argb >> 24) as f32 * opacity).round() as u32;
-    (alpha << 24) | (argb & 0x00FF_FFFF)
 }
 
 fn finite_or_one(value: f32) -> f32 {
@@ -529,7 +508,8 @@ mod tests {
     impl Recorder {
         /// The backgrounds of the panels, in drawing order.
         fn panels(&self) -> Vec<[f32; 4]> {
-            let panels = self.fills.iter().filter(|(_, c)| c << 8 == BACKGROUND << 8);
+            let card = ui_theme::BG_CARD << 8;
+            let panels = self.fills.iter().filter(|(_, c)| c << 8 == card);
             panels.map(|(rect, _)| *rect).collect()
         }
     }
@@ -585,7 +565,7 @@ mod tests {
         assert_eq!(recorder.texts.len(), 4);
         assert_eq!(recorder.clips, 0);
         let health = recorder.fills.iter().find(|(_, c)| *c == HEALTH).unwrap();
-        assert_eq!(health.0[2], 55.0);
+        assert_eq!(health.0[2], 53.0);
     }
 
     #[test]
@@ -597,7 +577,7 @@ mod tests {
         };
         draw(&mut small, &badge("WC1".into()));
         draw(&mut wide, &badge("x".repeat(500)));
-        assert_eq!(small.fills[0].0, [4.0, 18.0, 116.0, 16.0]);
+        assert_eq!(small.fills[0].0, [4.0, 18.0, 118.0, 16.0]);
         assert_eq!(wide.fills[0].0[0] + wide.fills[0].0[2], 240.0);
     }
 
@@ -632,14 +612,87 @@ mod tests {
         let mut recorder = Recorder::default();
         draw(&mut recorder, &full_view("Lootrun 3/10"));
         // 37 characters of quest, two bars and three lines, below the FPS counter.
-        assert_eq!(recorder.panels(), [[4.0, 18.0, 228.0, 66.0]]);
+        assert_eq!(recorder.panels(), [[4.0, 18.0, 232.0, 66.0]]);
         let ys: Vec<f32> = recorder.texts.iter().map(|(_, at)| at[1]).collect();
         assert_eq!(ys, [23.0, 36.0, 48.0, 60.0, 72.0]);
     }
 
+    /// The default layout, with the overlays that are hidden in it too.
+    fn whole_layout() -> Vec<OverlaySpec> {
+        let mut layout = default_layout();
+        layout.iter_mut().for_each(|spec| spec.enabled = true);
+        layout
+    }
+
+    #[test]
+    fn native_bars_are_not_repeated_by_default() {
+        let recorder = drawn(&full_view("Lootrun 3/10"), &default_layout());
+        assert_eq!(recorder.panels().len(), 2);
+        let shown = |text: &str| recorder.texts.iter().any(|(drawn, _)| drawn == text);
+        assert!(shown("Lootrun 3/10"));
+        assert!(!shown("50/100") && !shown("R-L-?"));
+    }
+
+    #[test]
+    fn a_long_objective_is_shown_whole() {
+        let objective = "Bring the ancient relic back to Captain Fenor at [-1500, 40, 210]";
+        let view = HudView {
+            badge: Some("WC12 | Recover the Past".into()),
+            quest: Some(TrackedQuest::new("Recover the Past", objective)),
+            ..HudView::default()
+        };
+        let extras = HudExtras {
+            compass: Some("◥ Recover (142m SE)"),
+            ..HudExtras::default()
+        };
+        let mut recorder = Recorder::default();
+        draw_with_layout_extras(&mut recorder, &view, &default_layout(), &extras);
+        let lines: Vec<&str> = recorder
+            .texts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect();
+        assert_eq!(lines[1..lines.len() - 1].join(" "), objective);
+        assert_eq!(lines.last(), Some(&"◥ Recover (142m SE)"));
+    }
+
+    #[test]
+    fn rows_past_the_box_are_left_out_whole() {
+        let boxes: Vec<String> = (0..9).map(|n| format!("Box {n}")).collect();
+        let extras = HudExtras {
+            infoboxes: &boxes,
+            ..HudExtras::default()
+        };
+        let spec = OverlaySpec::new(
+            overlay_layout::MINIMAP,
+            Anchor::TopLeft,
+            [0.0; 2],
+            [100.0, 45.0],
+        );
+        let mut recorder = Recorder::default();
+        draw_with_layout_extras(&mut recorder, &HudView::default(), &[spec], &extras);
+        assert_eq!(recorder.texts.len(), 3);
+    }
+
+    #[test]
+    fn a_meter_of_either_kind_is_the_sprint() {
+        let view = HudView {
+            meter: Some(Meter {
+                kind: MeterKind::Either,
+                gauge: Gauge {
+                    current: 25,
+                    max: 25,
+                },
+            }),
+            ..HudView::default()
+        };
+        let shown = lines(&view, &HudExtras::default(), overlay_layout::BUFFS);
+        assert_eq!(shown, ["Sprint 25/25"]);
+    }
+
     #[test]
     fn layout_sections_stay_in_their_boxes_without_overlap() {
-        let layout = default_layout();
+        let layout = whole_layout();
         let trackers = [
             ("Lootrun 3/10 | 2 pulls | 4:32", overlay_layout::LOOTRUN),
             ("Nest of the Grootslangs | Room 2", overlay_layout::RAID),
@@ -685,9 +738,9 @@ mod tests {
             let spec = OverlaySpec::new(overlay_layout::QUEST, anchor, [0.0; 2], [100.0, 40.0]);
             drawn(&view, &[spec]).panels()[0]
         };
-        assert_eq!(at(Anchor::TopLeft), [0.0, 0.0, 24.0, 16.0]);
-        assert_eq!(at(Anchor::Center), [228.0, 127.0, 24.0, 16.0]);
-        assert_eq!(at(Anchor::BottomRight), [456.0, 254.0, 24.0, 16.0]);
+        assert_eq!(at(Anchor::TopLeft), [0.0, 0.0, 28.0, 16.0]);
+        assert_eq!(at(Anchor::Center), [226.0, 127.0, 28.0, 16.0]);
+        assert_eq!(at(Anchor::BottomRight), [452.0, 254.0, 28.0, 16.0]);
     }
 
     #[test]
@@ -699,7 +752,7 @@ mod tests {
             badge: Some("WC1".into()),
             ..HudView::default()
         };
-        assert_eq!(drawn(&view, &layout).fills.len(), 1);
+        assert_eq!(drawn(&view, &layout).panels().len(), 1);
         layout.iter_mut().for_each(|spec| spec.enabled = false);
         assert!(drawn(&view, &layout).fills.is_empty());
         layout.iter_mut().for_each(|spec| {
@@ -719,7 +772,7 @@ mod tests {
             overlay_layout::STATUS,
             Anchor::BottomRight,
             [500.0, 500.0],
-            [116.0, 17.0],
+            [118.0, 17.0],
         );
         spec.scale = 2.0;
         spec.opacity = 0.5;
@@ -727,10 +780,11 @@ mod tests {
         // Pushed back in the screen.
         assert_eq!(
             recorder.fills[0],
-            ([248.0, 236.0, 232.0, 34.0], 0x3C00_0000)
+            ([244.0, 236.0, 236.0, 34.0], fade(ui_theme::BG_CARD, 0.5))
         );
-        assert_eq!(recorder.fills[2].0, [254.0, 242.0, 110.0, 22.0]);
-        assert_eq!(recorder.texts[0].1, [328.0, 246.0]);
+        let health = recorder.fills.iter().find(|(_, c)| *c == fade(HEALTH, 0.5));
+        assert_eq!(health.unwrap().0, [255.0, 243.0, 107.0, 20.0]);
+        assert_eq!(recorder.texts[0].1, [326.0, 245.0]);
     }
 
     #[test]
@@ -748,7 +802,7 @@ mod tests {
         assert_eq!(wrap("short"), ["short"]);
         assert_eq!(wrap("exactly 10"), ["exactly 10"]);
         assert_eq!(wrap("one two three four"), ["one two", "three four"]);
-        assert_eq!(wrap("a unbreakableword é"), ["a", "unbreakableword", "é"]);
+        assert_eq!(wrap("a unbreakableword é"), ["a", "unbreakabl", "eword é"]);
         let owned = Row::line("one two three four".to_owned(), TEXT);
         assert_eq!(wrap_rows(&recorder, vec![owned], 60.0).len(), 2);
     }
@@ -925,7 +979,7 @@ mod tests {
 
     #[test]
     fn extras_stay_in_the_default_boxes() {
-        let layout = default_layout();
+        let layout = whole_layout();
         let mut recorder = Recorder::default();
         let extras = HudExtras {
             dps: Some(u64::MAX),
