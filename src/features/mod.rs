@@ -22,6 +22,7 @@ pub mod map_tile_loader;
 pub mod overlay_editor;
 pub mod quest_compass;
 pub mod spell_cast;
+pub mod streamer_and_info;
 pub mod styled_text;
 pub mod sync;
 pub mod territory_sync;
