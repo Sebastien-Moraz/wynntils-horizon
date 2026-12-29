@@ -1050,6 +1050,7 @@ mod tests {
             value,
             unit,
             stars: 0,
+            gauge: None,
             line_index: 0,
         }
     }
