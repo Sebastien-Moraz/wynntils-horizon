@@ -48,33 +48,33 @@
     "semantic_hash": ""
   },
   "src/features/commands.rs": {
-    "mtime": 1798550231.3037724,
-    "seen": 1798550526.7538779,
-    "ast_hash": "93a133c9d66ee4f7a8e12bb7b8fd0454",
+    "mtime": 1798550762.5334795,
+    "seen": 1798550916.645955,
+    "ast_hash": "208dab57fe8dcd94793dc974e06a1030",
     "semantic_hash": ""
   },
   "src/features/hud.rs": {
-    "mtime": 1798550138.2365975,
-    "seen": 1798550526.7538865,
-    "ast_hash": "a502b9cf534625741964bbdba4527e7d",
+    "mtime": 1798550843.613503,
+    "seen": 1798550916.6459682,
+    "ast_hash": "44b81ab018edaf53dab8e284edf36c5c",
     "semantic_hash": ""
   },
   "src/features/mod.rs": {
-    "mtime": 1798549438.0737534,
-    "seen": 1798550526.7538993,
-    "ast_hash": "f16a10e664a4be970bf368006ddfba29",
+    "mtime": 1798550547.7317674,
+    "seen": 1798550916.645981,
+    "ast_hash": "ebf493fcf67037d2b06b047d96ce7cae",
     "semantic_hash": ""
   },
   "src/features/sync.rs": {
-    "mtime": 1798547155.1088703,
-    "seen": 1798547226.8331375,
-    "ast_hash": "7943f28c9bbcca5ae40897b0621034b3",
+    "mtime": 1798550843.685504,
+    "seen": 1798550916.6459916,
+    "ast_hash": "9fe6650eef36cf6e181319bd01cca7e9",
     "semantic_hash": ""
   },
   "src/lib.rs": {
-    "mtime": 1798550384.281704,
-    "seen": 1798550526.753925,
-    "ast_hash": "75cb5d4a4e3cf291eda23e2320a7a06c",
+    "mtime": 1798550843.770505,
+    "seen": 1798550916.6460114,
+    "ast_hash": "189db659f31e9eb22a2f173d5c28fe80",
     "semantic_hash": ""
   },
   "AGENTS.md": {
@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "docs/TASKS.md": {
-    "mtime": 1798550495.3931067,
-    "seen": 1798550526.7539363,
-    "ast_hash": "f8d626ecf5b8d53e1ff5fd13d3bce26d",
+    "mtime": 1798550867.040799,
+    "seen": 1798550916.6460218,
+    "ast_hash": "fce5bb45d15c8269a1f242469e0b1da1",
     "semantic_hash": ""
   },
   "src/core/chat.rs": {
@@ -222,9 +222,9 @@
     "semantic_hash": ""
   },
   "src/features/world_render.rs": {
-    "mtime": 1798550138.2365975,
-    "seen": 1798550526.75392,
-    "ast_hash": "ee6fc4f09de8d2c4f7173251643bb610",
+    "mtime": 1798550762.5334795,
+    "seen": 1798550916.6460063,
+    "ast_hash": "6c87bda223166b58f952b66bdafc0081",
     "semantic_hash": ""
   },
   "tests/fixtures/wynncraft_dump_2026_12_29.txt": {
@@ -426,9 +426,9 @@
     "semantic_hash": ""
   },
   "src/features/quest_compass.rs": {
-    "mtime": 1798547179.6381814,
-    "seen": 1798547226.8331313,
-    "ast_hash": "a083297e18e8a3215965109fb7cdfe42",
+    "mtime": 1798550762.5324793,
+    "seen": 1798550916.6459846,
+    "ast_hash": "ea2b61e2ee6f3a260af1c606cb745b0b",
     "semantic_hash": ""
   },
   "src/features/tm_sales.rs": {
@@ -477,6 +477,42 @@
     "mtime": 1798550138.2345974,
     "seen": 1798550526.7539234,
     "ast_hash": "ec81d4acebeead01118d0b0a7a27d473",
+    "semantic_hash": ""
+  },
+  "src/features/chat_power.rs": {
+    "mtime": 1798550762.5304794,
+    "seen": 1798550916.645948,
+    "ast_hash": "10b08b0a29a6d9c29568f25bc840f519",
+    "semantic_hash": ""
+  },
+  "src/features/class_trackers.rs": {
+    "mtime": 1798550867.040799,
+    "seen": 1798550916.645951,
+    "ast_hash": "65c04f99d4b03ac7518142da47897053",
+    "semantic_hash": ""
+  },
+  "src/features/content_book.rs": {
+    "mtime": 1798550762.5314794,
+    "seen": 1798550916.6459603,
+    "ast_hash": "cba789ca921aa24bbaee561254de86c6",
+    "semantic_hash": ""
+  },
+  "src/features/emote_and_seaskipper.rs": {
+    "mtime": 1798550762.5304794,
+    "seen": 1798550916.6459644,
+    "ast_hash": "70ec1fe3186ad9d586e261f2c64727d5",
+    "semantic_hash": ""
+  },
+  "src/features/streamer_and_info.rs": {
+    "mtime": 1798550843.6805038,
+    "seen": 1798550916.645988,
+    "ast_hash": "4dba2e84ed53464ca83f6ee366a4fbac",
+    "semantic_hash": ""
+  },
+  "src/features/war_tracker.rs": {
+    "mtime": 1798550762.5314794,
+    "seen": 1798550916.6460009,
+    "ast_hash": "60f8c7929ab9ac98dcc286c1e4c1e465",
     "semantic_hash": ""
   }
 }
