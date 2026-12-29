@@ -3,14 +3,20 @@
 use mod_api::text::TextStyle;
 use mod_api::{ClientHost, ItemTooltipEvent, Text};
 
-use crate::core::items::{self, IdentifiedStat, StatUnit};
+use crate::core::item_cache::ItemCache;
+use crate::core::items::{IdentifiedStat, StatUnit, WynnItem};
 use crate::core::rolls::{
     ItemDatabase, ItemSpec, RollQuality, StatRange, StatRoll, overall_roll, stat_roll,
 };
 use crate::core::text_strip::clean;
 
 /// Appends each stat's range and roll to its line, and the overall roll to the item's name.
-pub fn enrich(host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>, db: &ItemDatabase) {
+pub fn enrich(
+    host: &dyn ClientHost,
+    event: &mut ItemTooltipEvent<'_>,
+    db: &ItemDatabase,
+    items: &mut ItemCache,
+) {
     let Some(name) = event.stack.display_name_plain(host) else {
         return;
     };
@@ -20,14 +26,17 @@ pub fn enrich(host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>, db: &Item
         .iter()
         .map(|line| line.plain())
         .collect();
-    enrich_lines(event.lines, &name, &lore, db);
+    let id = event.stack.item().id(host);
+    if let Some(item) = items.get_or_parse(&id, &name, &lore) {
+        enrich_lines(event.lines, item, &lore, db);
+    }
 }
 
-/// `lines` is the whole tooltip, name first, of the item with this `name` and `lore`.
-fn enrich_lines(lines: &mut [(Text, u32)], name: &str, lore: &[String], db: &ItemDatabase) {
-    let Some(item) = items::parse(name, lore).filter(|item| item.identified) else {
+/// `lines` is the whole tooltip, name first, of `item`, which was read from this `lore`.
+fn enrich_lines(lines: &mut [(Text, u32)], item: &WynnItem, lore: &[String], db: &ItemDatabase) {
+    if !item.identified {
         return;
-    };
+    }
     let Some(spec) = db.get(&item.name) else {
         return;
     };
@@ -97,6 +106,7 @@ fn append(line: &mut Text, suffix: String, quality: RollQuality) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::items;
 
     const NAME: &str = "§5Warp §7[3]";
     const DATABASE: &str = r#"{
@@ -137,7 +147,9 @@ mod tests {
     fn enriched(name: &str, extra: &[&str], lore: &[String]) -> Vec<(Text, u32)> {
         let db = ItemDatabase::from_api_v3_json(DATABASE).unwrap();
         let mut lines = tooltip(name, extra, lore);
-        enrich_lines(&mut lines, name, lore, &db);
+        if let Some(item) = items::parse(name, lore) {
+            enrich_lines(&mut lines, &item, lore, &db);
+        }
         lines
     }
 
@@ -178,9 +190,10 @@ mod tests {
     fn missing_lines_are_skipped() {
         let db = ItemDatabase::from_api_v3_json(DATABASE).unwrap();
         let mut lines = tooltip(NAME, &[], &[]);
-        enrich_lines(&mut lines, NAME, &lore(), &db);
+        let item = items::parse(NAME, &lore()).unwrap();
+        enrich_lines(&mut lines, &item, &lore(), &db);
         assert_eq!(plain(&lines), ["§5Warp §7[3] [50.0%]"]);
-        enrich_lines(&mut [], NAME, &lore(), &db);
+        enrich_lines(&mut [], &item, &lore(), &db);
     }
 
     #[test]

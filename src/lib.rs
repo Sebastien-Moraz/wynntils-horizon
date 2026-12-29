@@ -21,6 +21,7 @@ use mod_api::{
 
 use crate::core::chat::{ChatFilter, FilterDecision};
 use crate::core::config::Config;
+use crate::core::item_cache::ItemCache;
 use crate::core::lootrun::LootrunPath;
 use crate::core::spell_cast::SpellQueue;
 use crate::core::state::WynnState;
@@ -38,6 +39,7 @@ struct Shared {
     api_sync: ApiSync,
     spell_queue: SpellQueue,
     search: ContainerSearch,
+    items: ItemCache,
     waypoints: WaypointStore,
     active_waypoints: Vec<Waypoint>,
     lootrun_path: Option<LootrunPath>,
@@ -70,6 +72,7 @@ impl Default for Shared {
             api_sync,
             spell_queue,
             search: ContainerSearch::default(),
+            items: ItemCache::default(),
             waypoints,
             active_waypoints,
             lootrun_path: None,
@@ -191,16 +194,22 @@ impl Hooks for WynntilsMod {
     }
 
     fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>) {
-        let shared = self.shared();
+        let shared = &mut *self.shared();
         if shared.state.on_wynncraft() && shared.config.tooltip_rolls {
-            tooltips::enrich(host, event, &shared.api_sync.db);
+            tooltips::enrich(host, event, &shared.api_sync.db, &mut shared.items);
         }
     }
 
     fn item_icon_draw(&self, host: &dyn ClientHost, event: &mut ItemIconDrawEvent<'_>) -> Flow {
         let shared = &mut *self.shared();
         if shared.state.on_wynncraft() {
-            containers::draw_slot(host, event, &shared.config, &mut shared.search);
+            containers::draw_slot(
+                host,
+                event,
+                &shared.config,
+                &mut shared.search,
+                &mut shared.items,
+            );
         }
         Flow::Continue
     }
@@ -215,15 +224,16 @@ impl Hooks for WynntilsMod {
         _: &dyn ClientHost,
         event: &mut ScreenRenderForegroundEvent<'_>,
     ) {
-        self.shared().search.draw_marks(event.draw);
-    }
-
-    fn screen_render_post(&self, _: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
         let mut shared = self.shared();
-        shared.search.end_frame();
+        shared.search.draw_marks(event.draw);
+        // Here and not in Post, so that tooltips and the carried stack stay above the bar.
         if shared.state.on_wynncraft() {
             shared.search.draw_bar(event.draw, event.screen);
         }
+    }
+
+    fn screen_render_post(&self, _: &dyn ClientHost, _: &mut ScreenRenderPostEvent<'_>) {
+        self.shared().search.end_frame();
     }
 
     fn screen_mouse_button_pressed_pre(

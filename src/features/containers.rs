@@ -5,8 +5,12 @@ use mod_api::{
 };
 
 use crate::core::config::Config;
-use crate::core::items::{self, ItemKind, WynnItem};
+use crate::core::containers::ContainerKind;
+use crate::core::item_cache::ItemCache;
+use crate::core::items::{ItemKind, WynnItem};
 use crate::core::search::SearchBox;
+use crate::core::styled_text::StyledText;
+use crate::features::styled_text::from_mod_text;
 
 /// A slot's icon is this many GUI pixels square.
 const SLOT: f32 = 16.0;
@@ -45,12 +49,13 @@ const ALT: u32 = 4;
 #[derive(Default)]
 pub struct ContainerSearch {
     pub input: SearchBox,
-    /// Search results are marked only while a container is open, not on the hotbar in play.
-    container_open: bool,
+    /// The open screen, as of its last frame. Outside of one, as on the hotbar in play, search
+    /// results aren't marked.
+    kind: ContainerKind,
     /// Where the bar was last drawn. The input hooks aren't told the window's size.
     bar: Option<[f32; 4]>,
-    /// The mouse button whose press the bar took, so that it takes the release too.
-    pressed: Option<i32>,
+    /// The mouse buttons whose press the bar took, so that it takes their release too.
+    pressed: Vec<i32>,
     /// What to draw over the icons of the frame's slots, once they are all drawn.
     marks: Vec<SlotMarks>,
 }
@@ -72,7 +77,7 @@ enum Badge {
 impl ContainerSearch {
     /// Before the open screen draws itself.
     pub fn begin_frame(&mut self, screen: &ScreenView<'_>) {
-        self.container_open = is_container(screen.id);
+        self.kind = container_kind(screen);
     }
 
     /// Draws what goes over the slots' icons, under the tooltips and the carried stack.
@@ -82,9 +87,13 @@ impl ContainerSearch {
         }
     }
 
-    /// Draws the bar over the open screen, if it's a container.
+    /// Draws the bar over the open screen, if it can be searched, under the tooltips and the
+    /// carried stack.
     pub fn draw_bar(&mut self, draw: &mut dyn DrawContext, screen: &ScreenView<'_>) {
-        self.bar = is_container(screen.id).then(|| bar_rect(screen.rect, draw.size()));
+        self.bar = self
+            .kind
+            .supports_search()
+            .then(|| bar_rect(screen.rect, draw.size()));
         if let Some(bar) = self.bar {
             draw_bar(draw, bar, &self.input);
         }
@@ -107,7 +116,7 @@ impl ContainerSearch {
     /// A mouse button went down at `at`; cancelled when it was on the bar.
     pub fn mouse_pressed(&mut self, at: [f32; 2], button: i32) -> Flow {
         // A release that never came must not cost a later press its own.
-        self.pressed = None;
+        self.pressed.retain(|&held| held != button);
         let Some(bar) = self.bar.filter(|&bar| contains(bar, at)) else {
             self.input.unfocus();
             return Flow::Continue;
@@ -120,25 +129,25 @@ impl ContainerSearch {
             }
         }
         // Of any button: the bar is outside the panel, where a click drops the carried stack.
-        self.pressed = Some(button);
+        self.pressed.push(button);
         Flow::Cancel
     }
 
     pub fn mouse_released(&mut self, button: i32) -> Flow {
-        let taken = self.pressed == Some(button);
-        if taken {
-            self.pressed = None;
+        let held = self.pressed.iter().position(|&held| held == button);
+        if let Some(index) = held {
+            self.pressed.swap_remove(index);
         }
-        cancel_if(taken)
+        cancel_if(held.is_some())
     }
 
     /// While focused, the bar takes every key, or typing would close the screen or drop items.
     pub fn key_pressed(&mut self, screen: &ScreenView<'_>, key: &str, modifiers: u32) -> Flow {
-        cancel_if(is_container(screen.id) && self.take_key(key, modifiers))
+        cancel_if(container_kind(screen).supports_search() && self.take_key(key, modifiers))
     }
 
     pub fn char_typed(&mut self, screen: &ScreenView<'_>, c: char) -> Flow {
-        let taken = is_container(screen.id) && self.input.is_focused();
+        let taken = self.input.is_focused() && container_kind(screen).supports_search();
         if taken {
             self.input.insert_char(c);
         }
@@ -178,10 +187,16 @@ fn cancel_if(taken: bool) -> Flow {
     if taken { Flow::Cancel } else { Flow::Continue }
 }
 
-/// Every container and station reports `inventory`, as does the player's own inventory, whose
-/// `menu` is `None`. The creative screen is left out: it has a search of its own.
-fn is_container(screen: &str) -> bool {
-    screen == "inventory"
+fn container_kind(screen: &ScreenView<'_>) -> ContainerKind {
+    kind_of(screen.id, screen.menu, screen.title, screen.slots)
+}
+
+fn kind_of(id: &str, menu: Option<&str>, title: Option<&Text>, slots: usize) -> ContainerKind {
+    // A menu the server gave no title is still not the player's own inventory.
+    let title = title
+        .map(from_mod_text)
+        .or_else(|| menu.map(|_| StyledText::default()));
+    ContainerKind::classify(id, title.as_ref(), Some(slots))
 }
 
 /// Draws an item's rarity, before the game draws its icon. What goes over the icon waits for
@@ -191,12 +206,14 @@ pub fn draw_slot(
     event: &mut ItemIconDrawEvent<'_>,
     config: &Config,
     search: &mut ContainerSearch,
+    items: &mut ItemCache,
 ) {
     if event.carried {
         return;
     }
-    let in_container = search.container_open && event.slot >= 0;
-    let query = Some(search.input.query()).filter(|query| in_container && !query.is_empty());
+    let in_container = search.kind.has_slots() && event.slot >= 0;
+    let searched = in_container && search.kind.supports_search();
+    let query = Some(search.input.query()).filter(|query| searched && !query.is_empty());
     let mut marks = SlotMarks {
         at: event.at,
         badge: None,
@@ -209,9 +226,9 @@ pub fn draw_slot(
         let lore = event.stack.lore(host);
         let lore: Vec<String> = lore.iter().map(|line| line.plain()).collect();
         if config.rarity_highlights
-            && let Some(item) = items::parse(&name, &lore)
+            && let Some(item) = items.get_or_parse(&event.stack.item().id(host), &name, &lore)
         {
-            draw_rarity(event.draw, event.at, &item);
+            draw_rarity(event.draw, event.at, item);
             marks.badge = badge(&item.kind);
         }
         marks.found = query.map(|query| query.matches(&name, &lore));
@@ -393,6 +410,7 @@ fn visible_range(widths: &[f32], caret: usize, room: f32) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::items;
 
     const AT: [f32; 2] = [10.0, 20.0];
 
@@ -531,7 +549,7 @@ mod tests {
     fn open_bar(text: &str) -> ContainerSearch {
         let mut search = ContainerSearch {
             bar: Some(BAR),
-            container_open: true,
+            kind: ContainerKind::AccountBank,
             ..ContainerSearch::default()
         };
         search.input.set_text(text);
@@ -539,18 +557,13 @@ mod tests {
     }
 
     #[test]
-    fn only_inventory_screens_have_the_bar() {
-        assert!(is_container("inventory"));
-        for id in [
-            "title",
-            "options",
-            "paused",
-            "creative",
-            "sign_edit",
-            "book_view",
-        ] {
-            assert!(!is_container(id), "{id}");
-        }
+    fn screens_are_told_apart_by_menu_and_title() {
+        let kind = |menu, title| kind_of("inventory", menu, title, 45);
+        let menu = Some("minecraft:generic_9x1");
+        let bank = Text::literal("\u{CFFF0}\u{E00F}").append(Text::literal("\u{CFF68}\u{F001}"));
+        assert_eq!(kind(menu, Some(&bank)), ContainerKind::CharacterBank);
+        assert_eq!(kind(menu, None), ContainerKind::GenericContainer);
+        assert_eq!(kind(None, None), ContainerKind::PlayerInventory);
     }
 
     #[test]
@@ -589,6 +602,32 @@ mod tests {
         // With nothing to clear, the button's place is part of the text field.
         assert_eq!(search.mouse_pressed(ON_CLEAR, 0), Flow::Cancel);
         assert!(search.input.is_focused());
+    }
+
+    #[test]
+    fn each_taken_button_keeps_its_own_release() {
+        // A press outside the bar leaves the button held on it captured.
+        let mut search = open_bar("warp");
+        assert_eq!(search.mouse_pressed(ON_TEXT, 0), Flow::Cancel);
+        assert_eq!(search.mouse_pressed(OUTSIDE, 1), Flow::Continue);
+        assert_eq!(search.mouse_released(0), Flow::Cancel);
+        assert_eq!(search.mouse_released(1), Flow::Continue);
+
+        // Two buttons held on the bar, released in the order they were pressed.
+        assert_eq!(search.mouse_pressed(ON_TEXT, 0), Flow::Cancel);
+        assert_eq!(search.mouse_pressed(ON_TEXT, 1), Flow::Cancel);
+        assert_eq!(search.mouse_released(0), Flow::Cancel);
+        assert_eq!(search.mouse_released(1), Flow::Cancel);
+
+        // A release that never came must not cost the button's next press its own.
+        assert_eq!(search.mouse_pressed(ON_TEXT, 0), Flow::Cancel);
+        assert_eq!(search.mouse_pressed(OUTSIDE, 0), Flow::Continue);
+        assert_eq!(search.mouse_released(0), Flow::Continue);
+
+        // Closing the screen forgets what was held.
+        assert_eq!(search.mouse_pressed(ON_TEXT, 0), Flow::Cancel);
+        search.screen_closed();
+        assert_eq!(search.mouse_released(0), Flow::Continue);
     }
 
     #[test]
@@ -648,7 +687,8 @@ mod tests {
         let mut search = open_bar("warp");
         search.input.focus();
         search.screen_closed();
-        assert!(!search.input.is_focused() && !search.container_open);
+        assert!(!search.input.is_focused());
+        assert_eq!(search.kind, ContainerKind::NonContainer);
         assert_eq!(search.bar, None);
         assert_eq!(search.input.query().raw(), "warp");
     }
