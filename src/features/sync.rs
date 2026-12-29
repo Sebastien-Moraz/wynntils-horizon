@@ -4,6 +4,7 @@ use mod_api::ClientHost;
 
 use crate::core::state::{Connection, WynnState};
 use crate::core::{sidebar, tab_list, trackers};
+use crate::features::styled_text::from_mod_text;
 
 // The host copies what it answers, so what changes slowly is read less often.
 const CONNECTION_TICKS: u64 = 10;
@@ -24,7 +25,8 @@ pub fn sync(host: &dyn ClientHost, state: &mut WynnState, tick: u64) {
     }
     // Action bar packets don't reach `client_chat_received`; only overlay system messages do.
     let action_bar = session.client_titles().and_then(|titles| titles.action_bar);
-    state.update_action_bar(action_bar.map(|text| text.plain()).as_deref());
+    let action_bar = action_bar.map(|text| from_mod_text(&text));
+    state.update_action_bar_styled(action_bar.as_ref());
     if joined || tick.is_multiple_of(SIDEBAR_TICKS) {
         let lines: Vec<String> = session
             .client_sidebar()

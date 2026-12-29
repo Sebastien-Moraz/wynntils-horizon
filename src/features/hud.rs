@@ -153,6 +153,7 @@ mod tests {
             spell: Some("R-L-?".into()),
             badge: Some("WC12 | A quest with quite a long name".into()),
             tracker: None,
+            ..HudView::default()
         };
         draw(&mut recorder, &view);
         let [px, py, pw, ph] = recorder.fills[0].0;

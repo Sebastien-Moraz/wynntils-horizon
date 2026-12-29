@@ -2,8 +2,12 @@
 
 use std::sync::Arc;
 
-use super::actionbar::{self, Coordinates, Gauge, SpellCast};
+use super::actionbar::{
+    self, Awakened, Coordinates, Gauge, Meter, PowderCharge, SpellCast, StyledActionBar,
+};
+use super::quests::{self, MiniQuestProgress};
 use super::sidebar::{Sidebar, TrackedQuest};
+use super::styled_text::StyledText;
 use super::tab_list::{Character, CharacterClass, TabList};
 use super::trackers::{LootrunState, RaidState};
 use super::wynn_detect::{is_wynncraft, normalize_host};
@@ -34,8 +38,14 @@ pub struct Session {
     pub mana: Option<Gauge>,
     pub coordinates: Option<Coordinates>,
     pub spell: Option<SpellCast>,
+    pub meter: Option<Meter>,
+    pub powder: Option<PowderCharge>,
+    pub awakened: Option<Awakened>,
     pub character: Option<Character>,
     pub quest: Option<TrackedQuest>,
+    /// `quest` with the position its objective names.
+    pub tracked: Option<quests::TrackedQuest>,
+    pub mini_quest: Option<MiniQuestProgress>,
     pub territory: Option<String>,
     pub event: Option<String>,
     pub lootrun: Option<LootrunState>,
@@ -89,6 +99,11 @@ pub struct HudView {
     pub spell: Option<String>,
     pub badge: Option<String>,
     pub tracker: Option<String>,
+    pub meter: Option<Meter>,
+    pub powder: Option<PowderCharge>,
+    pub awakened: Option<Awakened>,
+    pub quest: Option<quests::TrackedQuest>,
+    pub mini_quest: Option<MiniQuestProgress>,
 }
 
 impl HudView {
@@ -109,12 +124,24 @@ impl HudView {
                 (None, None) => None,
             },
             tracker,
+            meter: session.meter,
+            powder: session.powder,
+            awakened: session.awakened,
+            quest: session.tracked.clone(),
+            mini_quest: session.mini_quest.clone(),
         }
     }
 
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// An action bar line, in the form it was given.
+#[derive(Debug, PartialEq)]
+enum ActionBarLine {
+    Plain(String),
+    Styled(StyledText),
 }
 
 #[derive(Debug)]
@@ -124,7 +151,7 @@ pub struct WynnState {
     hud_enabled: bool,
     demo_mode: bool,
     /// The action bar read last: the server repeats it, and it need not be parsed again.
-    action_bar: Option<String>,
+    action_bar: Option<ActionBarLine>,
     hud: Option<Arc<HudView>>,
 }
 
@@ -194,16 +221,39 @@ impl WynnState {
     /// Reads the action bar shown now, None once it faded. Health and mana keep their last
     /// value when a line leaves them out; a spell lasts only as long as it is shown.
     pub fn update_action_bar(&mut self, raw: Option<&str>) {
-        if !self.on_wynncraft() || self.action_bar.as_deref() == raw {
+        let line = raw.map(|raw| ActionBarLine::Plain(raw.to_owned()));
+        self.read_action_bar(line);
+    }
+
+    /// [`Self::update_action_bar`] for a line that kept its fonts, which also tells the meters.
+    /// They last only as long as they are shown, like a spell.
+    pub fn update_action_bar_styled(&mut self, text: Option<&StyledText>) {
+        let line = text.map(|text| ActionBarLine::Styled(text.clone()));
+        self.read_action_bar(line);
+    }
+
+    fn read_action_bar(&mut self, line: Option<ActionBarLine>) {
+        if !self.on_wynncraft() || self.action_bar == line {
             return;
         }
-        self.action_bar = raw.map(str::to_owned);
-        let bar = raw.map(actionbar::parse).unwrap_or_default();
+        let read = match &line {
+            Some(ActionBarLine::Plain(raw)) => StyledActionBar {
+                bar: actionbar::parse(raw),
+                ..StyledActionBar::default()
+            },
+            Some(ActionBarLine::Styled(text)) => actionbar::parse_styled(text),
+            None => StyledActionBar::default(),
+        };
+        self.action_bar = line;
+        let bar = read.bar;
         let session = &mut self.session;
         session.health = bar.health.or(session.health);
         session.mana = bar.mana.or(session.mana);
         session.coordinates = bar.coordinates.or(session.coordinates);
         session.spell = bar.spell;
+        session.meter = read.meter;
+        session.powder = read.powder;
+        session.awakened = read.awakened;
         self.refresh_hud();
     }
 
@@ -211,6 +261,11 @@ impl WynnState {
         if !self.on_wynncraft() {
             return;
         }
+        let quest = sidebar.quest.as_ref();
+        self.session.tracked = quest.map(quests::TrackedQuest::from_sidebar);
+        self.session.mini_quest = quest
+            .filter(|quest| quest.kind == "Mini-Quest")
+            .and_then(|quest| MiniQuestProgress::parse(&quest.task));
         self.session.quest = sidebar.quest;
         self.session.territory = sidebar.territory;
         self.session.event = sidebar.event;
@@ -474,5 +529,61 @@ mod tests {
             ]
         );
         assert_eq!(WynnState::default().status().len(), 2);
+    }
+
+    #[test]
+    fn styled_meters_last_only_while_shown() {
+        let mut state = on_wynn();
+        let line = StyledText::from_plain(
+            "❤ 10/20 \u{CFFF4}\u{E090}\u{CFFF3}\u{CFFF0}\u{E020}\u{CFFEF}\u{CFFF0}\u{E320}\u{CFFEF}",
+        );
+        state.update_action_bar_styled(Some(&line));
+        let hud = state.hud().unwrap();
+        assert_eq!(hud.health.as_ref().unwrap().label, "10/20");
+        assert_eq!(hud.meter.unwrap().gauge.current, 25);
+        assert_eq!(hud.powder.unwrap().percent, 10);
+        assert_eq!(hud.awakened.unwrap().set, 1);
+        state.update_action_bar_styled(None);
+        let hud = state.hud().unwrap();
+        assert!(hud.health.is_some());
+        assert_eq!((hud.meter, hud.powder, hud.awakened), (None, None, None));
+        // A plain line tells of no meter.
+        state.update_action_bar_styled(Some(&line));
+        state.update_action_bar(Some("❤ 10/20"));
+        assert_eq!(state.hud().unwrap().meter, None);
+    }
+
+    #[test]
+    fn styled_action_bar_is_not_read_off_wynncraft() {
+        let mut state = WynnState::default();
+        state.update_action_bar_styled(Some(&StyledText::from_plain("❤ 10/20")));
+        assert_eq!(state.session(), &Session::default());
+    }
+
+    #[test]
+    fn tracked_quest_gives_coordinates_and_mini_quest_progress() {
+        let mut state = on_wynn();
+        state.update_sidebar(sidebar::parse(&[
+            "Tracked Mini-Quest:",
+            "§fGather Oak Logs",
+            "Gather Oak Logs [10/20] at [1, 2, 3]",
+        ]));
+        let hud = state.hud().unwrap();
+        let coords = hud.quest.as_ref().unwrap().coords.unwrap();
+        assert_eq!((coords.x, coords.y, coords.z), (1, Some(2), 3));
+        let progress = hud.mini_quest.as_ref().unwrap();
+        assert_eq!((progress.current, progress.required), (10, 20));
+
+        state.update_sidebar(sidebar::parse(&[
+            "Tracked Quest:",
+            "§fHunt",
+            "Slay 1/2 Rats",
+        ]));
+        let hud = state.hud().unwrap();
+        assert_eq!(hud.quest.as_ref().unwrap().name, "Hunt");
+        assert_eq!(hud.mini_quest, None);
+
+        state.update_sidebar(Sidebar::default());
+        assert!(state.hud().is_none());
     }
 }
