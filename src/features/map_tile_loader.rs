@@ -1,10 +1,14 @@
-//! Shows the official map of Wynncraft: downloads its tiles, keeps them on disk, and has those in
-//! view on the GPU.
+//! Shows the map of Wynncraft: downloads its images, keeps them on disk, and has those in view on
+//! the GPU.
 //!
-//! The tiles are those of <https://map.wynncraft.com>, which Minecraft-Overviewer rendered seen
-//! from the south-west at an angle. Each is thus drawn as a parallelogram, which lays the
-//! ground at [`GROUND_Y`] flat with north up. What is higher or lower ends up a block off to the
-//! north-east or south-west for every block of height.
+//! There are two maps. The one that is preferred is Wynntils', seen from right above: a few large
+//! images, the parts, which `maps.json` lists. Until that list is there, and where a part can't be
+//! had, the official map stands in.
+//!
+//! The official map's tiles are those of <https://map.wynncraft.com>, which Minecraft-Overviewer
+//! rendered seen from the south-west at an angle. Each is thus drawn as a parallelogram, which lays
+//! the ground at [`GROUND_Y`] flat with north up. What is higher or lower ends up a block off to
+//! the north-east or south-west for every block of height.
 //!
 //! Textures can only be made from hooks given a `&mut dyn ClientHost`, which those that draw are
 //! not. So [`MapTileLoader::visible_and_request`] is for each client tick with the map open,
@@ -27,20 +31,26 @@ use crate::core::map_tiles::{
     Camera, RgbaImage, ScreenRect, TileBudget, TileCache, TileKey, WorldRect,
 };
 use crate::core::png_decode;
+use crate::core::wynntils_cdn::{MapPart, halve};
 use crate::features::config_store::data_dir;
 use crate::features::world_map_screen::MOD_ID;
+use crate::features::wynntils_api::{CachedFetch, Fetch, Moment};
 
 const TILES_URL: &str = "https://cdn.wynncraft.com/nextgen/renders/2.2";
 /// Where the tiles are kept, in the mod's directory. Named after the render, as another one's
 /// tiles would not fit these.
 const CACHE_DIR: &str = "map_tiles/2.2";
-/// The most the tiles on disk may take when the loader starts.
+/// Where the parts are kept, each named after its checksum.
+const PARTS_CACHE_DIR: &str = "map_tiles/wynntils";
+/// The most the tiles, and the parts, on disk may take when the loader starts.
 const MAX_DISK_BYTES: u64 = 256 << 20;
 
 /// The top half of the tokens of this module's requests; the rest counts them.
 const TOKEN_PREFIX: u64 = 0x5759_4D54 << 32;
 /// More than an uncompressed tile.
 const MAX_BODY_KIB: u32 = 1024;
+/// The most the host allows. The largest part takes 1.2 MiB.
+const MAX_PART_KIB: u32 = 8192;
 /// Half of what the host allows the mod, whose other downloads must get through too.
 const MAX_DOWNLOADS: usize = 4;
 /// The host drops the answers when the world closes. Requests end within 10 seconds.
@@ -48,6 +58,8 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most tiles being read, decoded or waiting to be uploaded.
 const MAX_LOADING: usize = 8;
 const MAX_UPLOADS_PER_TICK: usize = 4;
+/// No upload follows in a tick once this much was uploaded.
+const MAX_UPLOAD_BYTES_PER_TICK: u64 = 4 << 20;
 
 /// Until a tile that doesn't exist is asked for again.
 const MISSING_COOLDOWN: Duration = Duration::from_secs(60 * 60);
@@ -70,6 +82,62 @@ const TOP_LEVEL: u8 = 9;
 const PREVIEW_LEVELS: u8 = 3;
 /// The height drawn where it belongs, as on the official map.
 const GROUND_Y: f64 = 64.0;
+
+/// Set in the level of the keys that stand for a part. The rest of the level is how many times its
+/// image is halved, and `x` is the part's index.
+const PART: u8 = 0x80;
+/// The most a part is halved.
+const MAX_HALVINGS: u8 = 4;
+
+fn part_key(index: usize, halvings: u8) -> TileKey {
+    TileKey::new(PART | halvings, index as i32, 0)
+}
+
+/// The index of the part that a key stands for, `None` for a tile of the official map.
+fn part_index(key: TileKey) -> Option<usize> {
+    (key.level & PART != 0).then_some(key.x as usize)
+}
+
+/// What stands for the file a key's image is made from, which a part has only one of.
+fn file_key(key: TileKey) -> TileKey {
+    part_index(key).map_or(key, |index| part_key(index, 0))
+}
+
+/// How many times to halve the parts. The scale is in GUI pixels, of which there are usually two
+/// or more on screen to each, so parts aren't halved as soon as they have a pixel for each.
+fn halvings_for_scale(scale: f64) -> u8 {
+    // The cast saturates.
+    ((0.5 / scale).log2().floor() as u8).min(MAX_HALVINGS)
+}
+
+/// The part of the world in view; `None` if there is no view.
+fn world_in_view(camera: &Camera, viewport: &ScreenRect) -> Option<[f64; 4]> {
+    let (left, top) = camera.screen_to_world(viewport, viewport.x, viewport.y);
+    let (right, bottom) = camera.screen_to_world(
+        viewport,
+        viewport.x + viewport.width,
+        viewport.y + viewport.height,
+    );
+    let numbers = [left, top, right, bottom];
+    let valid = numbers.iter().all(|number| number.is_finite()) && left < right && top < bottom;
+    valid.then_some(numbers)
+}
+
+/// Whether an area has some of `[left, top, right, bottom]` in it.
+fn overlaps(area: &WorldRect, [left, top, right, bottom]: [f64; 4]) -> bool {
+    f64::from(area.min_x) < right
+        && f64::from(area.max_x) > left
+        && f64::from(area.min_z) < bottom
+        && f64::from(area.max_z) > top
+}
+
+/// The world around a tile: left, top, right and bottom.
+fn tile_bounds(key: TileKey) -> [f64; 4] {
+    let corners = tile_corners(key);
+    let (left, right) = extent(corners.map(|corner| corner.0));
+    let (top, bottom) = extent(corners.map(|corner| corner.1));
+    [left, top, right, bottom]
+}
 
 /// Pixels right for each block east or south, at level 0.
 const PIXELS_ACROSS: f64 = 12.0;
@@ -173,9 +241,7 @@ fn tiles_in_view(camera: &Camera, viewport: &ScreenRect) -> Vec<TileKey> {
         for x in tiles_along(0) {
             let key = TileKey::new(level, x, z);
             // The view is a parallelogram among the tiles, with none of it in some corners.
-            let corners = tile_corners(key);
-            let (min_x, max_x) = extent(corners.map(|corner| corner.0));
-            let (min_z, max_z) = extent(corners.map(|corner| corner.1));
+            let [min_x, min_z, max_x, max_z] = tile_bounds(key);
             if min_x < right && max_x > left && min_z < bottom && max_z > top {
                 let (x, z) = ((min_x + max_x) / 2.0, (min_z + max_z) / 2.0);
                 tiles.push(((x - camera.x).hypot(z - camera.z), key));
@@ -267,19 +333,32 @@ pub struct MapTileLoader {
     blank: HashSet<TileKey>,
     /// Images to upload.
     ready: VecDeque<(TileKey, RgbaImage)>,
+    /// The list of the parts and its download; `None` to do without them.
+    part_list: Option<CachedFetch<Vec<MapPart>>>,
+    /// What `part_list` holds. Empty as long as it holds nothing.
+    parts: Vec<MapPart>,
     dir: PathBuf,
+    parts_dir: PathBuf,
     worker: Option<Worker>,
 }
 
 impl Default for MapTileLoader {
     fn default() -> Self {
-        Self::with_dir(data_dir().join(CACHE_DIR))
+        Self {
+            part_list: Some(CachedFetch::maps()),
+            parts_dir: data_dir().join(PARTS_CACHE_DIR),
+            ..Self::with_dir(data_dir().join(CACHE_DIR))
+        }
     }
 }
 
 impl MapTileLoader {
+    /// Shows the official map alone.
     fn with_dir(dir: PathBuf) -> Self {
         Self {
+            part_list: None,
+            parts: Vec::new(),
+            parts_dir: dir.join("parts"),
             cache: TileCache::new(MAP_BUDGET),
             in_flight: HashMap::new(),
             deadlines: HashMap::new(),
@@ -309,8 +388,35 @@ impl MapTileLoader {
             .map_or(TileBudget::new(0, 0), |left| {
                 TileBudget::new(left.images, left.bytes)
             });
+        if left.tiles > 0 {
+            self.update_part_list(host, Moment::now());
+        }
         self.update(host, left, camera, &viewport, Instant::now());
         self.visible(camera, &viewport)
+    }
+
+    /// Keeps the list of the parts up to date.
+    fn update_part_list(&mut self, host: &mut dyn ClientHost, now: Moment) {
+        let Some(list) = &mut self.part_list else {
+            return;
+        };
+        list.load_cached();
+        list.request_if_due(host, now);
+        let new = list.value().filter(|parts| **parts != self.parts).cloned();
+        if let Some(parts) = new {
+            self.set_parts(host, parts);
+        }
+    }
+
+    /// Starts over with other parts, as keys only have their index.
+    fn set_parts(&mut self, host: &mut dyn ClientHost, parts: Vec<MapPart>) {
+        self.parts = parts;
+        self.free_all(host);
+        self.cooldowns.clear();
+        self.not_on_disk.clear();
+        self.blank.clear();
+        // What the worker is still at is for the old parts.
+        self.worker = None;
     }
 
     /// Draws the tiles in view that are loaded, or what covers them of coarser ones. Returns
@@ -336,7 +442,12 @@ impl MapTileLoader {
 
     /// Takes the answer to a download; `false` if it is to another request of the mod.
     pub fn on_http_response(&mut self, event: &ClientHttpResponseEvent<'_>) -> bool {
-        self.finish_download(event.token, event.outcome, Instant::now())
+        let listed = self
+            .part_list
+            .as_mut()
+            .and_then(|list| list.finish(event.token, event.outcome, Moment::now()));
+        // The next tick takes the new list.
+        listed.is_some() || self.finish_download(event.token, event.outcome, Instant::now())
     }
 
     /// Frees every texture and forgets the downloads under way. The tiles stay on disk.
@@ -348,10 +459,76 @@ impl MapTileLoader {
         self.ready.clear();
     }
 
+    /// The parts in view, first to last as they are to be drawn.
+    fn parts_in_view(&self, camera: &Camera, viewport: &ScreenRect) -> Vec<TileKey> {
+        let Some(view) = world_in_view(camera, viewport) else {
+            return Vec::new();
+        };
+        let halvings = halvings_for_scale(camera.scale);
+        let parts = self.parts.iter().enumerate();
+        parts
+            .filter(|(_, part)| overlaps(&part.area, view))
+            .map(|(index, _)| part_key(index, halvings))
+            .collect()
+    }
+
+    /// The official map's tiles in view that have to stand in for one of `parts`, which can't be
+    /// had, or for all of them.
+    fn stand_ins(&self, camera: &Camera, viewport: &ScreenRect, parts: &[TileKey]) -> Vec<TileKey> {
+        let mut tiles = tiles_in_view(camera, viewport);
+        if !self.parts.is_empty() {
+            tiles.retain(|&tile| {
+                let bounds = tile_bounds(tile);
+                parts.iter().any(|&key| {
+                    self.part(key)
+                        .is_some_and(|part| overlaps(&part.area, bounds))
+                })
+            });
+        }
+        tiles
+    }
+
+    fn part(&self, key: TileKey) -> Option<&MapPart> {
+        self.parts.get(part_index(key)?)
+    }
+
     /// What to draw, among the textures there are.
     fn visible(&mut self, camera: &Camera, viewport: &ScreenRect) -> Vec<VisibleTile> {
+        let mut parts = Vec::new();
+        let mut lacking = Vec::new();
+        for key in self.parts_in_view(camera, viewport) {
+            if self.blank.contains(&key) {
+                continue;
+            }
+            // At another size while its own loads.
+            let texture = std::iter::once(key)
+                .chain((0..=MAX_HALVINGS).map(|halvings| part_key(key.x as usize, halvings)))
+                .find_map(|key| Some(self.cache.get(&key)?.name.clone()));
+            let (Some(texture), Some(part)) = (texture, self.part(key)) else {
+                lacking.push(key);
+                continue;
+            };
+            let area = part.area;
+            let corners = [
+                (area.min_x, area.min_z),
+                (area.max_x, area.min_z),
+                (area.max_x, area.max_z),
+                (area.min_x, area.max_z),
+            ]
+            .map(|(x, z)| {
+                let (x, y) = camera.world_to_screen(viewport, x.into(), z.into());
+                [x as f32, y as f32]
+            });
+            parts.push(VisibleTile {
+                key,
+                texture,
+                corners,
+                uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            });
+        }
+
         let mut tiles = Vec::new();
-        for key in tiles_in_view(camera, viewport) {
+        for key in self.stand_ins(camera, viewport, &lacking) {
             if self.blank.contains(&key) {
                 continue;
             }
@@ -382,6 +559,7 @@ impl MapTileLoader {
                 ],
             });
         }
+        tiles.extend(parts);
         tiles
     }
 
@@ -412,16 +590,38 @@ impl MapTileLoader {
 
     /// The tiles to have for a view, most urgent first, and no more than fit in the budget.
     fn wanted(&self, camera: &Camera, viewport: &ScreenRect) -> Vec<TileKey> {
-        let in_view = tiles_in_view(camera, viewport);
+        let parts = self.parts_in_view(camera, viewport);
+        let failed: Vec<_> = parts
+            .iter()
+            .copied()
+            .filter(|&key| self.cooldowns.contains_key(&file_key(key)))
+            .collect();
+        let in_view = self.stand_ins(camera, viewport, &failed);
         let previews = in_view.iter().map(|&key| ancestor(key, PREVIEW_LEVELS));
         let mut seen = HashSet::new();
         let budget = self.cache.budget();
-        let room = u64::from(budget.tiles).min(budget.bytes / TILE_BYTES);
-        previews
+        let mut room = budget.bytes;
+        parts
+            .into_iter()
+            .chain(previews)
             .chain(in_view.iter().copied())
             .filter(|key| seen.insert(*key) && !self.blank.contains(key))
-            .take(room as usize)
+            .take(budget.tiles as usize)
+            .take_while(|&key| {
+                let left = room.checked_sub(self.texture_bytes(key));
+                room = left.unwrap_or(0);
+                left.is_some()
+            })
             .collect()
+    }
+
+    fn texture_bytes(&self, key: TileKey) -> u64 {
+        let Some(part) = self.part(key) else {
+            return TILE_BYTES;
+        };
+        let (width, height) = part.size();
+        let side = |side: u32| u64::from(side.div_ceil(1 << (key.level & !PART)));
+        side(width) * side(height) * 4
     }
 
     /// Takes what the worker is done with.
@@ -441,22 +641,23 @@ impl MapTileLoader {
 
     fn finish_loading(&mut self, key: TileKey, loaded: Loaded, now: Instant) {
         self.loading.remove(&key);
+        let file = file_key(key);
         match loaded {
             Loaded::Image(image) => {
-                self.not_on_disk.remove(&key);
-                self.cooldowns.remove(&key);
+                self.not_on_disk.remove(&file);
+                self.cooldowns.remove(&file);
                 self.ready.push_back((key, image));
             }
             Loaded::Blank => {
-                self.not_on_disk.remove(&key);
-                self.cooldowns.remove(&key);
+                self.not_on_disk.remove(&file);
+                self.cooldowns.remove(&file);
                 self.blank.insert(key);
             }
             Loaded::NotOnDisk => {
-                self.not_on_disk.insert(key);
+                self.not_on_disk.insert(file);
             }
             Loaded::Broken => {
-                self.not_on_disk.insert(key);
+                self.not_on_disk.insert(file);
                 self.fail(key, now);
             }
         }
@@ -467,16 +668,22 @@ impl MapTileLoader {
         let cache = &self.cache;
         self.ready
             .retain(|(key, _)| wanted.contains(key) && !cache.contains(key));
+        let mut uploaded = 0;
         for _ in 0..MAX_UPLOADS_PER_TICK {
+            if uploaded >= MAX_UPLOAD_BYTES_PER_TICK {
+                return;
+            }
             let Some((key, image)) = self.ready.pop_front() else {
                 return;
             };
-            if self.cache.contains(&key) || !self.cache.accepts(TILE_BYTES) {
+            let bytes = image.pixels().len() as u64;
+            if self.cache.contains(&key) || !self.cache.accepts(bytes) {
                 continue;
             }
-            free(host, self.cache.make_room(TILE_BYTES));
+            uploaded += bytes;
+            free(host, self.cache.make_room(bytes));
             match create(host, key, &image) {
-                Some(handle) => free(host, self.cache.insert(key, handle, TILE_BYTES)),
+                Some(handle) => free(host, self.cache.insert(key, handle, bytes)),
                 None => self.fail(key, now),
             }
         }
@@ -484,18 +691,22 @@ impl MapTileLoader {
 
     /// Takes the next step to have a tile, if it isn't under way and may be taken now.
     fn request(&mut self, host: &mut dyn ClientHost, key: TileKey, now: Instant) {
+        let file = file_key(key);
         let under_way = self.cache.contains(&key)
             || self.loading.contains(&key)
             || self.ready.iter().any(|(ready, _)| *ready == key)
-            || self.in_flight.values().any(|loading| *loading == key);
+            || self
+                .in_flight
+                .values()
+                .any(|asked| file_key(*asked) == file);
         let cooling = self
             .cooldowns
-            .get(&key)
+            .get(&file)
             .is_some_and(|cooldown| now < cooldown.until);
         if under_way || cooling {
             return;
         }
-        if !self.not_on_disk.contains(&key) {
+        if !self.not_on_disk.contains(&file) {
             if self.loading.len() + self.ready.len() < MAX_LOADING {
                 self.start_job(key, None, now);
             }
@@ -504,9 +715,21 @@ impl MapTileLoader {
         if self.in_flight.len() >= MAX_DOWNLOADS || self.paused_until.is_some_and(|t| now < t) {
             return;
         }
+        // A part that was just downloaded is about to be on disk for its other sizes too.
+        if self
+            .loading
+            .iter()
+            .any(|loading| file_key(*loading) == file)
+        {
+            return;
+        }
+        let (url, limit) = match self.part(key) {
+            Some(part) => (part.url.clone(), MAX_PART_KIB),
+            None => (tile_url(key), MAX_BODY_KIB),
+        };
         let token = TOKEN_PREFIX | u64::from(self.next_request);
         self.next_request = self.next_request.wrapping_add(1);
-        match host.http_get_with_limit(&tile_url(key), token, MAX_BODY_KIB) {
+        match host.http_get_with_limit(&url, token, limit) {
             Ok(_) => {
                 self.in_flight.insert(token, key);
                 self.deadlines.insert(token, now + DOWNLOAD_TIMEOUT);
@@ -541,7 +764,8 @@ impl MapTileLoader {
                 ..
             } => {
                 let until = now + MISSING_COOLDOWN;
-                self.cooldowns.insert(key, Cooldown { until, failures: 0 });
+                let cooldown = Cooldown { until, failures: 0 };
+                self.cooldowns.insert(file_key(key), cooldown);
             }
             _ => self.fail(key, now),
         }
@@ -550,6 +774,7 @@ impl MapTileLoader {
 
     /// Puts off the next try of a tile, for longer each time.
     fn fail(&mut self, key: TileKey, now: Instant) {
+        let key = file_key(key);
         let failures = self
             .cooldowns
             .get(&key)
@@ -567,12 +792,21 @@ impl MapTileLoader {
     /// Has the worker decode a downloaded tile, or else read it from the disk.
     fn start_job(&mut self, key: TileKey, downloaded: Option<Vec<u8>>, now: Instant) {
         if self.worker.is_none() {
-            self.worker = Worker::start(self.dir.clone()).ok();
+            self.worker = Worker::start([self.dir.clone(), self.parts_dir.clone()]).ok();
         }
+        let job = Job {
+            key,
+            file: match self.part(key) {
+                Some(part) => self.parts_dir.join(format!("{}.png", part.md5)),
+                None => tile_file(&self.dir, key),
+            },
+            size: self.part(key).map_or((TILE_SIZE, TILE_SIZE), MapPart::size),
+            downloaded,
+        };
         let sent = self
             .worker
             .as_ref()
-            .is_some_and(|worker| worker.jobs.send((key, downloaded)).is_ok());
+            .is_some_and(|worker| worker.jobs.send(job).is_ok());
         if sent {
             self.loading.insert(key);
         } else {
@@ -586,10 +820,13 @@ impl MapTileLoader {
 /// Makes a tile's texture.
 fn create(host: &mut dyn ClientHost, key: TileKey, image: &RgbaImage) -> Option<TileGpuHandle> {
     let handle = TileGpuHandle::new(key)?;
-    let sampler = DynamicTextureSampler::new(
-        DynamicTextureFilter::Linear,
-        DynamicTextureAddress::ClampToEdge,
-    );
+    // A whole part has a pixel for each block, which stay crisp when zoomed in on.
+    let filter = if key.level == PART {
+        DynamicTextureFilter::Nearest
+    } else {
+        DynamicTextureFilter::Linear
+    };
+    let sampler = DynamicTextureSampler::new(filter, DynamicTextureAddress::ClampToEdge);
     let mut create = || {
         let (width, height) = (image.width(), image.height());
         host.create_dynamic_texture_with(&handle.id, width, height, image.pixels(), sampler)
@@ -628,8 +865,15 @@ enum Loaded {
     Broken,
 }
 
-/// A tile to read from the disk, or to decode and save if it comes with its file.
-type Job = (TileKey, Option<Vec<u8>>);
+/// An image to read from the disk, or to decode and save if it comes with it.
+#[derive(Debug)]
+struct Job {
+    key: TileKey,
+    file: PathBuf,
+    /// The size the image in the file must have.
+    size: (u32, u32),
+    downloaded: Option<Vec<u8>>,
+}
 
 /// The thread that reads, decodes and saves tiles. It ends once this is dropped.
 #[derive(Debug)]
@@ -639,17 +883,19 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(dir: PathBuf) -> io::Result<Self> {
+    /// `dirs` are where the files are, to be rid of the oldest.
+    fn start(dirs: [PathBuf; 2]) -> io::Result<Self> {
         let (jobs, todo) = mpsc::channel::<Job>();
         let (finished, done) = mpsc::channel();
         thread::Builder::new()
             .name("wynntils-map-tiles".to_owned())
             .spawn(move || {
-                // Nothing is lost if it fails but some space.
-                let _ = prune(&dir, MAX_DISK_BYTES);
-                for (key, downloaded) in todo {
-                    let loaded = load(&dir, key, downloaded);
-                    if finished.send((key, loaded)).is_err() {
+                for dir in dirs {
+                    // Nothing is lost if it fails but some space.
+                    let _ = prune(&dir, MAX_DISK_BYTES);
+                }
+                for job in todo {
+                    if finished.send((job.key, load(&job))).is_err() {
                         break;
                     }
                 }
@@ -658,26 +904,33 @@ impl Worker {
     }
 }
 
-fn load(dir: &Path, key: TileKey, downloaded: Option<Vec<u8>>) -> Loaded {
-    let file = tile_file(dir, key);
-    if let Some(png) = downloaded {
-        let loaded = decode(&png);
-        if loaded != Loaded::Broken {
-            // It is downloaded again next time if it can't be saved.
-            let _ = save(&file, &png);
+fn load(job: &Job) -> Loaded {
+    let loaded = match &job.downloaded {
+        Some(png) => {
+            let loaded = decode(png, job.size);
+            if loaded != Loaded::Broken {
+                // It is downloaded again next time if it can't be saved.
+                let _ = save(&job.file, png);
+            }
+            loaded
         }
-        return loaded;
-    }
-    match fs::read(&file).map(|png| decode(&png)) {
-        // A damaged file is replaced by a download at once, unlike a broken download.
-        Ok(Loaded::Broken) | Err(_) => Loaded::NotOnDisk,
-        Ok(loaded) => loaded,
+        None => match fs::read(&job.file).map(|png| decode(&png, job.size)) {
+            // A damaged file is replaced by a download at once, unlike a broken download.
+            Ok(Loaded::Broken) | Err(_) => Loaded::NotOnDisk,
+            Ok(loaded) => loaded,
+        },
+    };
+    match loaded {
+        Loaded::Image(image) if part_index(job.key).is_some() => {
+            Loaded::Image(halve(image, job.key.level & !PART))
+        }
+        loaded => loaded,
     }
 }
 
-fn decode(png: &[u8]) -> Loaded {
+fn decode(png: &[u8], size: (u32, u32)) -> Loaded {
     match png_decode::decode(png) {
-        Ok(image) if (image.width(), image.height()) == (TILE_SIZE, TILE_SIZE) => {
+        Ok(image) if (image.width(), image.height()) == size => {
             if image
                 .pixels()
                 .as_chunks::<4>()
@@ -1230,6 +1483,182 @@ mod tests {
         }
         fixture.run(&mut host, &RAGNI, &tile_answer());
         assert!(fixture.shows_everything(&RAGNI));
+    }
+
+    /// Two parts next to each other, around Ragni.
+    fn parts() -> Vec<MapPart> {
+        let part = |name: &str, digit: &str, area| MapPart {
+            name: name.to_owned(),
+            url: format!("https://cdn.wynntils.com/static/Reference/maps/{name}.png"),
+            md5: digit.repeat(32),
+            area,
+        };
+        vec![
+            part("west", "a", WorldRect::new(-1086, -1836, -830, -1324)),
+            part("east", "b", WorldRect::new(-830, -1836, -574, -1324)),
+        ]
+    }
+
+    fn part_answer() -> HttpOutcome {
+        static PNG: OnceLock<Vec<u8>> = OnceLock::new();
+        let png = PNG.get_or_init(|| encode_rgba(256, 512, &[90, 90, 90, 255].repeat(256 * 512)));
+        response(200, png.clone())
+    }
+
+    /// Looks at the border between both parts.
+    const AMONG_PARTS: Camera = Camera::new(-830.0, -1580.0, 2.0);
+
+    #[test]
+    fn parts_are_preferred_and_drawn_flat() {
+        let mut fixture = Fixture::new("parts");
+        let mut host = FakeHost::new(4096);
+        fixture.loader.set_parts(&mut host, parts());
+        fixture.run(&mut host, &AMONG_PARTS, &part_answer());
+        let urls: Vec<_> = host.requests.iter().map(|(url, _)| url.clone()).collect();
+        assert_eq!(
+            urls,
+            parts().into_iter().map(|part| part.url).collect::<Vec<_>>()
+        );
+        let crisp = DynamicTextureSampler::new(
+            DynamicTextureFilter::Nearest,
+            DynamicTextureAddress::ClampToEdge,
+        );
+        assert_eq!(host.sampler, Some(crisp));
+
+        let visible = fixture.loader.visible(&AMONG_PARTS, &VIEWPORT);
+        assert_eq!(visible.len(), 2);
+        // The west one ends in the middle of the screen, where the east one starts.
+        assert_eq!(
+            visible[0].corners,
+            [
+                [-192.0, -332.0],
+                [320.0, -332.0],
+                [320.0, 692.0],
+                [-192.0, 692.0]
+            ]
+        );
+        assert_eq!(visible[1].corners[0], visible[0].corners[1]);
+        let mut recorder = Recorder::default();
+        assert!(
+            fixture
+                .loader
+                .draw_tiles(&mut recorder, &AMONG_PARTS, VIEWPORT)
+        );
+        assert_eq!(recorder.quads.len(), 2);
+    }
+
+    #[test]
+    fn other_sizes_of_a_part_come_from_the_disk() {
+        let mut fixture = Fixture::new("sizes");
+        let mut host = FakeHost::new(4096);
+        fixture.loader.set_parts(&mut host, parts());
+        fixture.run(&mut host, &AMONG_PARTS, &part_answer());
+        let whole = 256 * 512 * 4;
+        assert!(host.textures.values().all(|bytes| *bytes == whole));
+
+        let far = Camera::new(-830.0, -1580.0, 0.25);
+        // The whole ones stand in at first.
+        assert_eq!(fixture.loader.visible(&far, &VIEWPORT).len(), 2);
+        fixture.run(&mut host, &far, &part_answer());
+        assert_eq!(host.requests.len(), 2);
+        let halved = host.textures.values().filter(|bytes| **bytes == whole / 4);
+        assert_eq!(halved.count(), 2);
+        assert_eq!(fixture.loader.cache.bytes(), 2 * whole + 2 * whole / 4);
+
+        // Nor are they downloaded again by the next loader.
+        fixture.loader.free_all(&mut host);
+        fixture.loader.set_parts(&mut host, parts());
+        fixture.run(&mut host, &far, &part_answer());
+        assert_eq!(host.requests.len(), 2);
+    }
+
+    #[test]
+    fn the_official_map_stands_in_for_parts_that_fail() {
+        let mut fixture = Fixture::new("fallback");
+        let mut host = FakeHost::new(4096);
+        fixture.loader.set_parts(&mut host, parts());
+        // What answers isn't of a part's size, but is of a tile's.
+        fixture.run(&mut host, &AMONG_PARTS, &tile_answer());
+        let official = |host: &FakeHost| {
+            let urls = host.requests.iter().map(|(url, _)| url);
+            urls.filter(|url| url.starts_with(TILES_URL)).count()
+        };
+        assert!(official(&host) > 0);
+        let mut recorder = Recorder::default();
+        assert!(
+            fixture
+                .loader
+                .draw_tiles(&mut recorder, &AMONG_PARTS, VIEWPORT)
+        );
+        assert!(recorder.quads.iter().all(|name| !name.contains("map/128_")));
+
+        // The parts take over once they can be had.
+        fixture.now += FIRST_COOLDOWN;
+        let before = official(&host);
+        fixture.run(&mut host, &AMONG_PARTS, &part_answer());
+        assert_eq!(official(&host), before);
+        let visible = fixture.loader.visible(&AMONG_PARTS, &VIEWPORT);
+        assert_eq!(visible.len(), 2);
+        assert!(visible.iter().all(|tile| part_index(tile.key).is_some()));
+    }
+
+    #[test]
+    fn the_list_of_parts_is_fetched_and_replaces_the_official_map() {
+        use crate::core::wynntils_cdn::samples::MAPS;
+        let mut fixture = Fixture::new("list");
+        let mut host = FakeHost::new(4096);
+        let dir = fixture.loader.dir.clone();
+        fixture.loader.part_list = Some(CachedFetch::maps_in(&dir));
+        fixture.loader.update_part_list(&mut host, Moment::now());
+        let (url, token) = host.requests.pop().unwrap();
+        assert!(url.ends_with("/Reference/maps.json"));
+        // Meanwhile, and without the list, the official map is all there is.
+        fixture.run(&mut host, &RAGNI, &tile_answer());
+        assert!(fixture.shows_everything(&RAGNI));
+
+        let list = response(200, MAPS.into());
+        assert!(fixture.loader.on_http_response(&ClientHttpResponseEvent {
+            owner: MOD_ID,
+            ticket: HttpTicket(1),
+            token,
+            outcome: &list,
+        }));
+        let requests = host.requests.len();
+        fixture.loader.update_part_list(&mut host, Moment::now());
+        assert_eq!(fixture.loader.parts.len(), 2);
+        assert_eq!(host.count(), 0);
+        assert_eq!(host.requests.len(), requests);
+        let north = Camera::new(-1024.0, -5600.0, 1.0);
+        assert_eq!(fixture.loader.parts_in_view(&north, &VIEWPORT).len(), 2);
+        assert!(fixture.loader.parts_in_view(&RAGNI, &VIEWPORT).is_empty());
+    }
+
+    #[test]
+    fn parts_are_halved_when_seen_from_afar() {
+        for (scale, halvings) in [
+            (8.0, 0),
+            (0.5, 0),
+            (0.26, 0),
+            (0.25, 1),
+            (0.04, 3),
+            (1e-9, 4),
+        ] {
+            assert_eq!(halvings_for_scale(scale), halvings, "{scale}");
+        }
+        assert_eq!(file_key(part_key(7, 3)), part_key(7, 0));
+        let tile = TileKey::new(TOP_LEVEL, 0, 0);
+        assert_eq!((part_index(tile), file_key(tile)), (None, tile));
+    }
+
+    #[test]
+    fn parts_keep_to_the_budget() {
+        let mut fixture = Fixture::new("part_budget");
+        let mut host = FakeHost::new(4096);
+        // Room for one of the two.
+        host.bytes = 256 * 512 * 4 + 1;
+        fixture.loader.set_parts(&mut host, parts());
+        fixture.run(&mut host, &AMONG_PARTS, &part_answer());
+        assert_eq!(host.count(), 1);
     }
 
     #[test]

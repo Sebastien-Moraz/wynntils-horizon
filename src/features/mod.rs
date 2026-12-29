@@ -35,3 +35,4 @@ pub mod world_map_screen;
 pub mod world_render;
 pub mod ws_sync;
 pub mod wynn_menu;
+pub mod wynntils_api;

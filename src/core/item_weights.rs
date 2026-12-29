@@ -116,6 +116,42 @@ impl WeightDatabase {
         Ok(database)
     }
 
+    /// Adds the weights that Wynntils' cache server gathers from Nori and Wynnpool, and returns
+    /// how many there are. Both call most of theirs "Main", so the source is added to the name.
+    /// A profile that an earlier download gave is replaced; nothing changes on an error.
+    pub fn merge_athena_json(&mut self, text: &str) -> Result<usize, String> {
+        let document = json::parse(text)?;
+        let mut gathered = Self::default();
+        for (key, source) in [("nori", "Nori"), ("wynnpool", "Wynnpool")] {
+            let Some(items) = document.get(key).and_then(JsonValue::as_object) else {
+                continue;
+            };
+            let first = gathered.profiles.len();
+            for (item, value) in items {
+                gathered.read_item(item, value);
+            }
+            for profile in &mut gathered.profiles[first..] {
+                profile.name = format!("{} ({source})", profile.name);
+            }
+        }
+        if gathered.is_empty() {
+            return Err("no weight profile found".to_owned());
+        }
+        let count = gathered.len();
+        self.merge(gathered);
+        Ok(count)
+    }
+
+    /// Adds another database's profiles, in place of those with the same item and name.
+    pub fn merge(&mut self, other: Self) {
+        self.profiles.retain(|old| {
+            !other.profiles.iter().any(|new| {
+                new.name == old.name && new.item_name.eq_ignore_ascii_case(&old.item_name)
+            })
+        });
+        self.profiles.extend(other.profiles);
+    }
+
     /// Reads all the profiles filed under an item's name.
     fn read_item(&mut self, item: &str, value: &JsonValue) {
         match value {
@@ -486,6 +522,38 @@ mod tests {
                 "{json}"
             );
         }
+    }
+
+    #[test]
+    fn downloaded_weights_join_the_others() {
+        use crate::core::wynntils_cdn::samples::WEIGHTS;
+        let mut database =
+            WeightDatabase::from_json(r#"{"Warp": {"Mine": {"thorns": 1}}}"#).unwrap();
+        assert_eq!(database.merge_athena_json(WEIGHTS), Ok(4));
+        let names = |database: &WeightDatabase, item: &str| -> Vec<String> {
+            let profiles = database.profiles_for(item);
+            profiles
+                .iter()
+                .map(|profile| profile.name.clone())
+                .collect()
+        };
+        let warp = ["Mine", "Main (Nori)", "Spell (Nori)", "Main (Wynnpool)"];
+        assert_eq!(names(&database, "warp"), warp);
+        assert_eq!(names(&database, "Crusade Sabatons"), ["Main (Wynnpool)"]);
+        // The presets still stand in for the rest.
+        assert_eq!(names(&database, "Spring"), [DEFAULT_NAME]);
+
+        // A newer download replaces the older, and a bad one changes nothing.
+        let newer = r#"{"nori": {"Warp": {"Main": {"thorns": 1}}}, "wynnpool": null}"#;
+        assert_eq!(database.merge_athena_json(newer), Ok(1));
+        assert_eq!(database.len(), 5);
+        let main = database.profiles_for("Warp")[3];
+        assert_eq!(main.weights(), [("thorns".to_owned(), 100.0)]);
+        let before = database.clone();
+        for bad in ["", "[]", "{}", r#"{"nori": {}}"#] {
+            assert!(database.merge_athena_json(bad).is_err(), "{bad}");
+        }
+        assert_eq!(database, before);
     }
 
     #[test]

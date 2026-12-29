@@ -28,6 +28,11 @@ const DRAG_THRESHOLD: f64 = 4.0;
 const ICON_RADIUS: f64 = 8.0;
 /// Where the map looks before it knows the player's position.
 const DEFAULT_CENTER: (f64, f64) = (-360.0, -3000.0);
+/// How far apart, in blocks, two sources may put the same city or place: they are wide, and so
+/// are the opinions on where their middle is.
+const SAME_PLACE: f64 = 128.0;
+/// The same for anything else, of which there may be two next to each other.
+const SAME_SPOT: f64 = 4.0;
 
 /// The size of the map on screen, in GUI pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -423,10 +428,22 @@ pub enum MapLayer {
     /// The player's waypoints, along with the tracked quest's and the last death's.
     CustomWaypoints,
     Territories,
+    /// Provinces, towns and other named areas that aren't cities.
+    Places,
+    /// Crafting stations.
+    Professions,
+    Merchants,
+    /// What else is found in towns, such as blacksmiths and identifiers.
+    Services,
+    FastTravel,
+    GrindSpots,
+    Shrines,
+    TimeTrials,
+    WorldEvents,
 }
 
 impl MapLayer {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 18] = [
         Self::Cities,
         Self::Dungeons,
         Self::Raids,
@@ -436,6 +453,15 @@ impl MapLayer {
         Self::Lootruns,
         Self::CustomWaypoints,
         Self::Territories,
+        Self::Places,
+        Self::Professions,
+        Self::Merchants,
+        Self::Services,
+        Self::FastTravel,
+        Self::GrindSpots,
+        Self::Shrines,
+        Self::TimeTrials,
+        Self::WorldEvents,
     ];
 
     /// The layer's name, as shown to the player and matched by the search.
@@ -450,6 +476,15 @@ impl MapLayer {
             Self::Lootruns => "Lootruns",
             Self::CustomWaypoints => "Waypoints",
             Self::Territories => "Territories",
+            Self::Places => "Places",
+            Self::Professions => "Professions",
+            Self::Merchants => "Merchants",
+            Self::Services => "Services",
+            Self::FastTravel => "Fast Travel",
+            Self::GrindSpots => "Grind Spots",
+            Self::Shrines => "Shrines",
+            Self::TimeTrials => "Time Trials",
+            Self::WorldEvents => "World Events",
         }
     }
 
@@ -465,10 +500,19 @@ impl MapLayer {
             Self::Lootruns => 0xFF55_FF55,
             Self::CustomWaypoints => WaypointKind::Custom.default_color(),
             Self::Territories => 0xFF55_55FF,
+            Self::Places => 0xFFDD_DDDD,
+            Self::Professions => 0xFFC6_8A4E,
+            Self::Merchants => 0xFF00_AA00,
+            Self::Services => 0xFF00_AAAA,
+            Self::FastTravel => 0xFF7F_C8FF,
+            Self::GrindSpots => 0xFFAA_0000,
+            Self::Shrines => 0xFFFF_55FF,
+            Self::TimeTrials => 0xFFFF_7F50,
+            Self::WorldEvents => 0xFF00_FFAA,
         }
     }
 
-    fn bit(self) -> u16 {
+    fn bit(self) -> u32 {
         1 << self as u16
     }
 }
@@ -476,7 +520,7 @@ impl MapLayer {
 /// Which layers are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PoiFilter {
-    shown: u16,
+    shown: u32,
 }
 
 impl Default for PoiFilter {
@@ -524,6 +568,10 @@ pub struct MapPoi {
     pub layer: MapLayer,
     pub x: i32,
     pub z: i32,
+    /// The height, where the source gives one.
+    pub y: Option<i32>,
+    /// The combat level it is meant for, or the lowest.
+    pub level: Option<u32>,
 }
 
 impl MapPoi {
@@ -533,6 +581,45 @@ impl MapPoi {
             layer,
             x,
             z,
+            y: None,
+            level: None,
+        }
+    }
+
+    /// Whether both are the same place, as two sources give it.
+    fn is_same_as(&self, other: &Self) -> bool {
+        let reach = match self.layer {
+            MapLayer::Cities | MapLayer::Places => SAME_PLACE,
+            _ => SAME_SPOT,
+        };
+        let apart = |a: i32, b: i32| f64::from(a) - f64::from(b);
+        self.layer == other.layer
+            && apart(self.x, other.x).hypot(apart(self.z, other.z)) <= reach
+            && self.name.eq_ignore_ascii_case(&other.name)
+    }
+}
+
+/// The places every map has, even without a connection: the major cities.
+pub fn builtin_map_pois() -> Vec<MapPoi> {
+    builtin_pois()
+        .into_iter()
+        .map(|wp| MapPoi {
+            y: Some(wp.y),
+            ..MapPoi::new(wp.name, MapLayer::Cities, wp.x, wp.z)
+        })
+        .collect()
+}
+
+/// Adds places from another source. One already known stays where it is, and only gets the height
+/// and the level it lacks.
+pub fn merge_pois(known: &mut Vec<MapPoi>, others: impl IntoIterator<Item = MapPoi>) {
+    for other in others {
+        match known.iter_mut().find(|poi| poi.is_same_as(&other)) {
+            Some(poi) => {
+                poi.y = poi.y.or(other.y);
+                poi.level = poi.level.or(other.level);
+            }
+            None => known.push(other),
         }
     }
 }
@@ -699,12 +786,7 @@ impl WorldMap {
             cursor: None,
             press: None,
         };
-        map.set_pois(
-            builtin_pois()
-                .into_iter()
-                .map(|wp| MapPoi::new(wp.name, MapLayer::Cities, wp.x, wp.z))
-                .collect(),
-        );
+        map.set_pois(builtin_map_pois());
         map
     }
 
@@ -757,9 +839,15 @@ impl WorldMap {
     pub fn set_pois(&mut self, pois: Vec<MapPoi>) {
         if let Some(MapTarget::Poi(index)) = self.selection {
             let old = self.pois.get(index);
+            // Its height and level may only be known now.
             self.selection = pois
                 .iter()
-                .position(|poi| Some(poi) == old)
+                .position(|poi| {
+                    old.is_some_and(|old| {
+                        (poi.layer, poi.x, poi.z) == (old.layer, old.x, old.z)
+                            && poi.name == old.name
+                    })
+                })
                 .map(MapTarget::Poi);
         }
         self.pois = pois;
@@ -1813,6 +1901,39 @@ mod tests {
         let map = WorldMap::new(VIEW);
         assert_eq!(map.pois().len(), builtin_pois().len());
         assert!(map.pois().iter().all(|poi| poi.layer == MapLayer::Cities));
+    }
+
+    #[test]
+    fn other_sources_add_only_what_is_new() {
+        let mut pois = builtin_map_pois();
+        let builtin = pois.len();
+        let ragni = MapPoi {
+            level: Some(1),
+            ..MapPoi::new("ragni", MapLayer::Cities, -841, -1581)
+        };
+        let station = |x| MapPoi::new("Cooking Station", MapLayer::Professions, x, 0);
+        merge_pois(
+            &mut pois,
+            [
+                ragni,
+                // Another kind of place, and one too far to be the same.
+                MapPoi::new("Ragni", MapLayer::Places, -841, -1581),
+                MapPoi::new("Ragni", MapLayer::Cities, 500, 500),
+                station(0),
+                station(4),
+                station(5),
+                MapPoi::new("Tailoring Station", MapLayer::Professions, 0, 0),
+                MapPoi::new("Cooking Station", MapLayer::Professions, i32::MIN, i32::MAX),
+            ],
+        );
+        assert_eq!(pois.len(), builtin + 6);
+        // The built-in one stays in place and learns its level.
+        assert_eq!((pois[0].x, pois[0].z), (-830, -1580));
+        assert_eq!((pois[0].y, pois[0].level), (Some(67), Some(1)));
+
+        let before = pois.clone();
+        merge_pois(&mut pois, before.clone());
+        assert_eq!(pois, before);
     }
 
     #[test]
