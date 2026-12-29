@@ -6,7 +6,8 @@
 
 use std::collections::VecDeque;
 
-use crate::core::text_strip::clean;
+use crate::core::styled_text::{PartStyle, StyledText};
+use crate::core::text_strip::{clean, is_font_glyph};
 
 /// Default time during which a repeated message is collapsed.
 pub const DEFAULT_DEDUP_WINDOW_SECS: u64 = 5;
@@ -204,6 +205,191 @@ fn keyword_channel(line: &str) -> ChatChannel {
     }
 }
 
+/// Who a chat line is addressed to, or what produced it. Finer than [`ChatChannel`], and read from
+/// the styled line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecipientType {
+    /// Automated answers, announcements, and every line nothing else claims.
+    Info,
+    Local,
+    Guild,
+    Party,
+    PrivateMessage,
+    Shout,
+    Global,
+    NpcDialogue,
+    Loot,
+    Combat,
+    System,
+}
+
+const AQUA: u32 = 0x55_FFFF;
+const YELLOW: u32 = 0xFF_FF55;
+const GRAY: u32 = 0xAA_AAAA;
+const WHITE: u32 = 0xFF_FFFF;
+const PRIVATE_COLOR: u32 = 0xDD_CC99;
+const SHOUT_COLOR: u32 = 0xBD_45FF;
+const SERVER_COLOR: u32 = 0xA0_AEC0;
+
+/// Ends the prefix on the first line of a message.
+const PREFIX_END: char = '\u{E002}';
+/// The whole prefix of a wrapped line, the same in every channel.
+const PREFIX_CONTINUATION: char = '\u{E001}';
+
+/// The type of a chat line with its styles.
+///
+/// Wynncraft marks its channels with a colour and glyphs at the start of the line, which a player's
+/// text comes after and so cannot imitate. A line without such a prefix is read by its words, as
+/// [`classify`] does.
+pub fn classify_styled(text: &StyledText) -> RecipientType {
+    let text = without_codes(text);
+    if text
+        .parts()
+        .iter()
+        .any(|part| is_dialogue_font(&part.style))
+    {
+        return RecipientType::NpcDialogue;
+    }
+    if let Some(recipient) = prefix_recipient(&text) {
+        return recipient;
+    }
+
+    let mut line = text.plain();
+    // `classify` takes an aqua tag for a guild's.
+    let shown_color = text
+        .parts()
+        .iter()
+        .find(|part| !clean(&part.text).is_empty())
+        .and_then(|part| part.style.color);
+    if shown_color == Some(AQUA) {
+        line.insert_str(0, "§b");
+    }
+    match classify(&line) {
+        ChatChannel::Guild => RecipientType::Guild,
+        ChatChannel::Party => RecipientType::Party,
+        ChatChannel::Whisper => RecipientType::PrivateMessage,
+        ChatChannel::Loot => RecipientType::Loot,
+        ChatChannel::Combat => RecipientType::Combat,
+        ChatChannel::System => RecipientType::System,
+        ChatChannel::General if is_numbered_dialogue(&clean(&line)) => RecipientType::NpcDialogue,
+        ChatChannel::General => RecipientType::Info,
+    }
+}
+
+/// `text` with any `§` codes left in its runs read into styles.
+fn without_codes(text: &StyledText) -> StyledText {
+    let mut out = StyledText::default();
+    for part in text.parts() {
+        out.push_legacy(&part.text, &part.style);
+    }
+    out
+}
+
+/// `font` without the default namespace.
+fn font_path(style: &PartStyle) -> &str {
+    let font = style.font.as_deref().unwrap_or("default");
+    font.strip_prefix("minecraft:").unwrap_or(font)
+}
+
+fn is_dialogue_font(style: &PartStyle) -> bool {
+    let font = font_path(style);
+    font.starts_with("hud/dialogue/") && !font.ends_with("effect/fade")
+}
+
+/// The icons before the first readable character, each with its style, spacers left out. Icons of
+/// the tooltip and HUD fonts reuse the same codepoints and mean something else.
+fn prefix_glyphs(text: &StyledText) -> impl Iterator<Item = (char, &PartStyle)> {
+    text.parts()
+        .iter()
+        .flat_map(|part| part.text.chars().map(move |c| (c, &part.style)))
+        .take_while(|&(c, _)| is_font_glyph(c) || c.is_whitespace())
+        .filter(|&(c, style)| {
+            let font = font_path(style);
+            matches!(c, '\u{E000}'..='\u{F8FF}')
+                && !font.starts_with("tooltip/")
+                && !font.starts_with("hud/")
+        })
+}
+
+/// The type a line's glyph prefix and its colour settle together.
+fn prefix_recipient(text: &StyledText) -> Option<RecipientType> {
+    // The longest prefix is two rank glyphs and three level ones.
+    let (glyphs, styles): (Vec<char>, Vec<&PartStyle>) = prefix_glyphs(text).take(6).unzip();
+    let color = styles.first()?.color;
+    // A channel's colour may be left to the caller's default, but not be another one.
+    let in_color =
+        |wanted: u32, recipient| color.is_none_or(|rgb| rgb == wanted).then_some(recipient);
+    match glyphs.as_slice() {
+        ['\u{E006}', PREFIX_END, ..] => in_color(AQUA, RecipientType::Guild),
+        ['\u{E005}', PREFIX_END, ..] => in_color(YELLOW, RecipientType::Party),
+        ['\u{E007}', PREFIX_END, ..] => in_color(PRIVATE_COLOR, RecipientType::PrivateMessage),
+        ['\u{E015}', PREFIX_END, ..] => in_color(SHOUT_COLOR, RecipientType::Shout),
+        ['\u{E01B}', PREFIX_END, ..] => in_color(SERVER_COLOR, RecipientType::System),
+        // Only the colour tells wrapped lines apart.
+        [PREFIX_CONTINUATION, ..] => match color? {
+            AQUA => Some(RecipientType::Guild),
+            YELLOW => Some(RecipientType::Party),
+            PRIVATE_COLOR => Some(RecipientType::PrivateMessage),
+            SHOUT_COLOR => Some(RecipientType::Shout),
+            SERVER_COLOR => Some(RecipientType::System),
+            _ => None,
+        },
+        badges if is_rank_badges(badges) => match color? {
+            GRAY => Some(RecipientType::Global),
+            WHITE => Some(RecipientType::Local),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Two rank glyphs, then one to three level ones.
+fn is_rank_badges(glyphs: &[char]) -> bool {
+    let Some((rank, level)) = glyphs.split_at_checked(2) else {
+        return false;
+    };
+    rank.iter().all(|c| ('\u{E040}'..='\u{E059}').contains(c))
+        && (1..=3).contains(&level.len())
+        && level.iter().all(|c| ('\u{E060}'..='\u{E069}').contains(c))
+}
+
+/// `[1/3] Name: text`, how quest dialogue reads in chat.
+fn is_numbered_dialogue(line: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    leading_tag(line).is_some_and(|(tag, rest)| {
+        tag.split_once('/')
+            .is_some_and(|(page, pages)| number(page) && number(pages))
+            && rest.contains(':')
+    })
+}
+
+/// A chat tab, showing some of the [`RecipientType`]s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChatTab {
+    #[default]
+    All,
+    Guild,
+    Party,
+    Whispers,
+    LootCombat,
+    System,
+}
+
+impl ChatTab {
+    /// Whether the tab shows lines of this type.
+    pub fn matches(self, recipient: &RecipientType) -> bool {
+        use RecipientType as R;
+        match self {
+            Self::All => true,
+            Self::Guild => *recipient == R::Guild,
+            Self::Party => *recipient == R::Party,
+            Self::Whispers => *recipient == R::PrivateMessage,
+            Self::LootCombat => matches!(recipient, R::Loot | R::Combat),
+            Self::System => *recipient == R::System,
+        }
+    }
+}
+
 /// What to do with a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilterDecision {
@@ -313,6 +499,7 @@ pub fn format_timestamp(unix_secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::text_strip::live_dump;
 
     fn assert_channel(channel: ChatChannel, lines: &[&str]) {
         for line in lines {
@@ -558,5 +745,163 @@ mod tests {
             assert_eq!(message.cleaned, text);
             assert_eq!(message.channel, ChatChannel::General);
         }
+    }
+
+    const SPACE_BACK: &str = "\u{CFFFC}";
+
+    fn styled(color: u32, font: Option<&str>, text: &str) -> StyledText {
+        let mut out = StyledText::default();
+        out.push(
+            text,
+            &PartStyle {
+                color: Some(color),
+                font: font.map(str::to_owned),
+                ..PartStyle::default()
+            },
+        );
+        out
+    }
+
+    fn first_line(icon: char) -> String {
+        format!("{SPACE_BACK}{icon}\u{CFFFF}\u{E002}\u{CFFFE} ")
+    }
+
+    fn wrapped_line() -> String {
+        format!("{SPACE_BACK}\u{E001}\u{D0006} ")
+    }
+
+    #[test]
+    fn channel_prefixes_need_their_colour() {
+        use RecipientType as R;
+        for (icon, color, recipient) in [
+            ('\u{E006}', AQUA, R::Guild),
+            ('\u{E005}', YELLOW, R::Party),
+            ('\u{E007}', PRIVATE_COLOR, R::PrivateMessage),
+            ('\u{E015}', SHOUT_COLOR, R::Shout),
+            ('\u{E01B}', SERVER_COLOR, R::System),
+        ] {
+            for prefix in [first_line(icon), wrapped_line()] {
+                let line = format!("{prefix}Bob: hi");
+                for font in [None, Some("minecraft:chat/prefix")] {
+                    let text = styled(color, font, &line);
+                    assert_eq!(classify_styled(&text), recipient, "{line:?}");
+                }
+            }
+            let wrong = styled(0x12_3456, None, &format!("{}Bob: hi", first_line(icon)));
+            assert_eq!(classify_styled(&wrong), R::Info);
+        }
+    }
+
+    #[test]
+    fn rank_badges_are_global_or_local_by_colour() {
+        for badges in [
+            "\u{E040}\u{E059}\u{E060}",
+            "\u{E041}\u{CFFFF}\u{E042}\u{CFFFF}\u{E061}\u{E062}\u{E069}",
+        ] {
+            let line = format!("{badges} Bob: [Guild] You have died");
+            let typed = |color| classify_styled(&styled(color, Some("chat/prefix"), &line));
+            assert_eq!(typed(GRAY), RecipientType::Global);
+            assert_eq!(typed(WHITE), RecipientType::Local);
+            assert_eq!(typed(AQUA), RecipientType::Info);
+        }
+    }
+
+    #[test]
+    fn other_fonts_reuse_the_glyphs() {
+        let line = format!("{}hi", first_line('\u{E006}'));
+        for font in [
+            "minecraft:tooltip/divider",
+            "hud/gameplay/default/top_right",
+        ] {
+            let text = styled(AQUA, Some(font), &line);
+            assert_eq!(classify_styled(&text), RecipientType::Info, "{font}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_after_words_is_not_one() {
+        let line = format!("Bob: {}hi", first_line('\u{E006}'));
+        assert_eq!(
+            classify_styled(&styled(AQUA, None, &line)),
+            RecipientType::Info
+        );
+    }
+
+    #[test]
+    fn legacy_codes_are_read_from_plain_text() {
+        let line = format!("§b{}§3Bob: §bhi", first_line('\u{E006}'));
+        for text in [
+            StyledText::from_plain(&line),
+            StyledText::from_legacy(&line),
+        ] {
+            assert_eq!(classify_styled(&text), RecipientType::Guild);
+        }
+    }
+
+    #[test]
+    fn lines_without_a_prefix_are_read_by_their_words() {
+        use RecipientType as R;
+        for (line, recipient) in [
+            ("§b[AbC] war in 5", R::Guild),
+            ("§e[Party] §fBob: hi", R::Party),
+            ("[Bob -> You] hi", R::PrivateMessage),
+            ("§7+123 Combat XP", R::Loot),
+            ("You have died...", R::Combat),
+            ("§6[Wynncraft] New update", R::System),
+            ("§7[1/3] §3Aledar: §bWait!", R::NpcDialogue),
+            ("[1/3] chests opened", R::Info),
+            ("Bob: hi", R::Info),
+            ("", R::Info),
+        ] {
+            let text = StyledText::from_legacy(line);
+            assert_eq!(classify_styled(&text), recipient, "{line}");
+        }
+    }
+
+    #[test]
+    fn dialogue_fonts_are_npc_dialogue() {
+        let typed = |font| classify_styled(&styled(WHITE, Some(font), "Wait!"));
+        assert_eq!(
+            typed("minecraft:hud/dialogue/text/wynncraft/body_0"),
+            RecipientType::NpcDialogue
+        );
+        assert_eq!(
+            typed("minecraft:hud/dialogue/effect/fade"),
+            RecipientType::Info
+        );
+    }
+
+    #[test]
+    fn captured_text_that_is_not_chat_is_info() {
+        for line in live_dump::sidebar().iter().chain(&live_dump::lore()) {
+            let recipient = classify_styled(&StyledText::from_plain(line));
+            assert_eq!(recipient, RecipientType::Info, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn tabs_show_their_types() {
+        use RecipientType as R;
+        let types = [
+            R::Info,
+            R::Local,
+            R::Guild,
+            R::Party,
+            R::PrivateMessage,
+            R::Shout,
+            R::Global,
+            R::NpcDialogue,
+            R::Loot,
+            R::Combat,
+            R::System,
+        ];
+        let shown =
+            |tab: ChatTab| -> Vec<R> { types.into_iter().filter(|r| tab.matches(r)).collect() };
+        assert_eq!(shown(ChatTab::default()), types);
+        assert_eq!(shown(ChatTab::Guild), [R::Guild]);
+        assert_eq!(shown(ChatTab::Party), [R::Party]);
+        assert_eq!(shown(ChatTab::Whispers), [R::PrivateMessage]);
+        assert_eq!(shown(ChatTab::LootCombat), [R::Loot, R::Combat]);
+        assert_eq!(shown(ChatTab::System), [R::System]);
     }
 }
