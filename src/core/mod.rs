@@ -10,6 +10,7 @@ pub mod containers;
 pub mod dump;
 pub mod emeralds;
 pub mod item_cache;
+pub mod item_compare;
 pub mod item_encoding;
 pub mod item_weights;
 pub mod items;
