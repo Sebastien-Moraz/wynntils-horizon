@@ -7,7 +7,6 @@
 //! game goes on with its own handling, which over a mod's screen also reaches the mouse hooks (a
 //! click for [`NavIntent::Confirm`], the wheel for [`NavIntent::Zoom`]), and the screen would act
 //! twice.
-#![allow(dead_code)] // Until `lib.rs` uses it.
 
 use mod_api::{
     ScreenAction, ScreenActionInput, ScreenActionPreEvent, ScreenActionSource, ScreenDirection,
@@ -70,9 +69,39 @@ fn from_direction(direction: ScreenDirection) -> Option<NavIntent> {
     Some(NavIntent::Move(x, y))
 }
 
+/// The arrow key that a [`NavIntent::Move`] stands for, on screens that already take the arrows.
+pub fn arrow_key(x: f32, y: f32) -> &'static str {
+    if x.abs() > y.abs() {
+        if x > 0.0 {
+            "key.keyboard.right"
+        } else {
+            "key.keyboard.left"
+        }
+    } else if y > 0.0 {
+        "key.keyboard.down"
+    } else {
+        "key.keyboard.up"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_are_arrow_keys() {
+        for (direction, key) in [
+            (ScreenDirection::Up, "key.keyboard.up"),
+            (ScreenDirection::Down, "key.keyboard.down"),
+            (ScreenDirection::Left, "key.keyboard.left"),
+            (ScreenDirection::Right, "key.keyboard.right"),
+        ] {
+            let Some(NavIntent::Move(x, y)) = from_direction(direction) else {
+                panic!("{direction:?}");
+            };
+            assert_eq!(arrow_key(x, y), key);
+        }
+    }
 
     #[test]
     fn directions_are_steps_with_y_down() {

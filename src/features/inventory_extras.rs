@@ -1,9 +1,6 @@
 //! Inventory and bank extras: the Emerald Pouch's fill bar, the durability and charges overlay,
 //! custom names for bank pages, and finding the page buttons of paginated containers.
 
-// Not wired to the hooks yet.
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io;
@@ -11,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use mod_api::DrawContext;
 
+use crate::core::containers::ContainerKind;
 use crate::core::emeralds::{self, EmeraldAmount};
 use crate::core::text_strip::clean;
 use crate::features::config_store;
@@ -23,6 +21,8 @@ const BAR_TRACK: u32 = 0xC000_0000;
 const BANNER_HEIGHT: f32 = 12.0;
 const BANNER_BACKGROUND: u32 = 0xD010_1010;
 const BANNER_TEXT: u32 = 0xFFFF_FFFF;
+/// Between the banner and the panel above it.
+const BANNER_MARGIN: f32 = 2.0;
 
 const BANK_PAGES_FILE: &str = "bank_pages.toml";
 
@@ -109,6 +109,18 @@ impl BankKind {
         Self::Misc,
     ];
 
+    /// The storage a container shows, if its pages can be named.
+    pub fn of(container: ContainerKind) -> Option<Self> {
+        Some(match container {
+            ContainerKind::AccountBank => Self::Account,
+            ContainerKind::CharacterBank => Self::Character,
+            ContainerKind::BlockBank => Self::Block,
+            ContainerKind::Bookshelf => Self::Bookshelf,
+            ContainerKind::MiscBucket => Self::Misc,
+            _ => return None,
+        })
+    }
+
     /// The name of its table in the file.
     fn key(self) -> &'static str {
         match self {
@@ -120,7 +132,7 @@ impl BankKind {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Account => "Account",
             Self::Character => "Character",
@@ -141,6 +153,14 @@ impl BankPageStore {
     /// The file of the user's configuration directory that keeps the names.
     pub fn path() -> PathBuf {
         config_store::data_dir().join(BANK_PAGES_FILE)
+    }
+
+    pub fn load() -> Self {
+        Self::load_from(&Self::path())
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        self.save_to(&Self::path())
     }
 
     /// The saved names, or none if there is no file or it can't be read.
@@ -270,6 +290,13 @@ fn banner_label(page: u16, custom_name: Option<&str>) -> String {
     }
 }
 
+/// Where the banner of a container goes, as `[x, y, width]`: under its panel, as the search bar is
+/// above it, or over the panel's bottom edge in a window too low for both.
+pub fn banner_place([x, y, width, height]: [f32; 4], window: [f32; 2]) -> [i32; 3] {
+    let top = (y + height + BANNER_MARGIN).min(window[1] - BANNER_HEIGHT);
+    [x as i32, top.max(0.0) as i32, width as i32]
+}
+
 /// A strip `width` pixels wide with the page's number and name in its middle.
 pub fn draw_page_banner(
     g: &mut dyn DrawContext,
@@ -300,6 +327,22 @@ pub fn detect_page_button_slot(slots: &[(usize, &str)], dir: PageNavDirection) -
         .map(|&(slot, _)| slot)
 }
 
+/// The page a personal storage shows, from its `Page 2 >>>>>` buttons, which name the pages next to
+/// it. `None` without such a button.
+pub fn shown_page(slots: &[(usize, &str)]) -> Option<u16> {
+    let target = |dir| {
+        let slot = detect_page_button_slot(slots, dir)?;
+        let (_, name) = slots.iter().find(|&&(at, _)| at == slot)?;
+        let name = clean(name);
+        let (number, _) = name.strip_prefix("Page ")?.split_once(' ')?;
+        number.parse::<u16>().ok()
+    };
+    target(PageNavDirection::Next)
+        .and_then(|next| next.checked_sub(1))
+        .or_else(|| target(PageNavDirection::Previous)?.checked_add(1))
+        .filter(|&page| page > 0)
+}
+
 /// Whether a cleaned item name is a page button's: `Next Page` on the trade market and guild bank,
 /// `Scroll Down` in the content book, and `Page 2 >>>>>` in personal storages (`<` going back).
 fn is_page_button(name: &str, dir: PageNavDirection) -> bool {
@@ -322,6 +365,36 @@ fn is_page_button(name: &str, dir: PageNavDirection) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_buttons_tell_the_page_shown() {
+        let next = (52, "§f§lPage 4§a >§2>§a>§2>§a>");
+        let previous = (51, "§f§lPage 2§a <§2<§a<§2<§a<");
+        assert_eq!(shown_page(&[(0, "Warp"), previous, next]), Some(3));
+        assert_eq!(shown_page(&[previous]), Some(3));
+        assert_eq!(shown_page(&[next]), Some(3));
+        // Neither a page before the first, nor buttons without a number.
+        assert_eq!(shown_page(&[(52, "Page 1 >>>>>")]), None);
+        assert_eq!(shown_page(&[(52, "Next Page")]), None);
+        assert_eq!(shown_page(&[]), None);
+    }
+
+    #[test]
+    fn the_banner_stays_in_the_window() {
+        let roomy = banner_place([132.0, 60.0, 176.0, 166.0], [440.0, 300.0]);
+        assert_eq!(roomy, [132, 228, 176]);
+        let low = banner_place([125.0, 9.0, 176.0, 222.0], [426.0, 240.0]);
+        assert_eq!(low, [125, 228, 176]);
+    }
+
+    #[test]
+    fn only_personal_storages_have_named_pages() {
+        assert_eq!(
+            BankKind::of(ContainerKind::MiscBucket),
+            Some(BankKind::Misc)
+        );
+        assert_eq!(BankKind::of(ContainerKind::GuildBank), None);
+    }
 
     fn gauge(line: &str) -> Option<(u32, u32)> {
         parse_durability_or_charges(&[line.to_owned()])

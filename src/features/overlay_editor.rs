@@ -234,6 +234,29 @@ impl HudEditorScreen {
         Flow::Cancel
     }
 
+    /// Selects the next overlay, or the previous one, as there is no pointer on a gamepad.
+    pub fn cycle_selection(&mut self, forward: bool) -> Flow {
+        self.apply(|editor| {
+            let overlays = editor.overlays();
+            let count = overlays.len();
+            if count == 0 {
+                return;
+            }
+            let current = editor
+                .selected()
+                .and_then(|spec| overlays.iter().position(|other| other.id == spec.id));
+            let next = match (current, forward) {
+                (Some(index), true) => (index + 1) % count,
+                (Some(index), false) => (index + count - 1) % count,
+                (None, true) => 0,
+                (None, false) => count - 1,
+            };
+            let id = overlays[next].id.clone();
+            editor.select(&id);
+        });
+        Flow::Cancel
+    }
+
     /// Runs `change` on an editor of the current layout in `viewport`.
     fn edit(&mut self, viewport: [f32; 2], change: impl FnOnce(&mut OverlayEditor)) {
         self.viewport = viewport;
@@ -409,6 +432,20 @@ mod tests {
         click(&mut screen, ON_QUEST);
         key(&mut screen, "h");
         assert!(spec(&screen, QUEST).enabled);
+    }
+
+    #[test]
+    fn the_selection_cycles_both_ways() {
+        let mut screen = screen();
+        let ids: Vec<String> = screen.layout().iter().map(|spec| spec.id.clone()).collect();
+        let selected = |screen: &HudEditorScreen| screen.editor.selected().unwrap().id.clone();
+        for id in ids.iter().chain(&ids[..1]) {
+            screen.cycle_selection(true);
+            assert_eq!(selected(&screen), *id);
+        }
+        screen.cycle_selection(false);
+        assert_eq!(Some(&selected(&screen)), ids.last());
+        assert!(!screen.take_dirty());
     }
 
     #[test]

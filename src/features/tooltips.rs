@@ -13,6 +13,7 @@ use crate::core::rolls::{
 };
 use crate::core::styled_text::StyledText;
 use crate::core::text_strip::clean;
+use crate::features::item_guess::ItemGuessIndex;
 use crate::features::styled_text::from_mod_text;
 
 /// The most stat changes a comparison lists.
@@ -45,6 +46,50 @@ impl ItemSource {
 pub fn held_item(host: &dyn ClientHost, items: &mut ItemCache) -> Option<WynnItem> {
     let stack = host.local_held_stack(Hand::Main)?;
     ItemSource::new(host, &stack)?.parse(items).cloned()
+}
+
+/// The name of what the main hand holds, Wynncraft's or not, as the favorites know it.
+pub fn held_name(host: &dyn ClientHost, items: &mut ItemCache) -> Option<String> {
+    let stack = host.local_held_stack(Hand::Main)?;
+    let source = ItemSource::new(host, &stack)?;
+    let name = source.parse(items).map(|item| item.name.clone());
+    Some(name.unwrap_or_else(|| clean(&source.name.plain())))
+}
+
+/// Whether [`add_guess_lines`] could say something of the item, without reading its lore.
+pub fn is_unidentified(host: &dyn ClientHost, stack: &ItemStack) -> bool {
+    stack
+        .display_name_plain(host)
+        .is_some_and(|name| name.contains("Unidentified"))
+}
+
+/// Appends what an unidentified box can hold.
+pub fn add_guess_lines(
+    host: &dyn ClientHost,
+    event: &mut ItemTooltipEvent<'_>,
+    index: &ItemGuessIndex,
+) {
+    let Some(source) = ItemSource::new(host, event.stack) else {
+        return;
+    };
+    let lore: Vec<String> = source.lore.iter().map(Text::plain).collect();
+    for line in index.tooltip_lines(&with_color_codes(&source.name), &lore) {
+        let mut text = Text::literal("");
+        append_colored(&mut text, line, Trend::Unchanged.argb());
+        event.lines.push((text, u32::MAX));
+    }
+}
+
+/// The text with its colours written as `§#rrggbbaa`, which can tell a box's rarity.
+fn with_color_codes(text: &Text) -> String {
+    let mut out = String::new();
+    for part in from_mod_text(text).parts() {
+        if let Some(color) = part.style.color {
+            out.push_str(&format!("§#{:06x}ff", color & 0x00FF_FFFF));
+        }
+        out.push_str(&part.text);
+    }
+    out
 }
 
 /// Appends each stat's range and roll to its line, the overall roll to the item's name, and the
@@ -375,6 +420,18 @@ mod tests {
     const GREEN: &str = "#55FF55";
     const RED: &str = "#FF5555";
     const GRAY: &str = "#AAAAAA";
+
+    #[test]
+    fn a_box_name_keeps_its_rarity_color() {
+        let mut style = TextStyle::default();
+        style.color = Some("#AA00AA".to_owned());
+        let name = Text::literal("").append(Text::literal("Unidentified Bow").with_style(style));
+        let coded = with_color_codes(&name);
+        assert_eq!(coded, "§#aa00aaffUnidentified Bow");
+        let lore = ["Lv. Range: 88-92".to_owned()];
+        let found = crate::features::item_guess::parse_unidentified_box(&coded, &lore);
+        assert_eq!(found.unwrap().rarity, crate::core::items::Rarity::Mythic);
+    }
 
     #[test]
     fn compares_weapons_with_colored_changes() {

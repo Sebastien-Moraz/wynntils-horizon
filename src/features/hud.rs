@@ -31,6 +31,7 @@ const TEXT: u32 = 0xFFFF_FFFF;
 const SPELL_TEXT: u32 = 0xFFFF_E070;
 const BADGE_TEXT: u32 = 0xFFB8_E8B0;
 const TRACKER_TEXT: u32 = 0xFF80_D8FF;
+const ALERT_TEXT: u32 = 0xFFFF_7070;
 
 /// Vanilla HUD layers that can be hidden when the Wynntils HUD replaces them.
 const VANILLA_LAYERS: [&str; 5] = [
@@ -70,6 +71,14 @@ pub struct HudExtras<'a> {
     pub active_chat_tab: Option<&'a str>,
     /// Which way the quest or the nearest waypoint is, as `▶ Name (142m SE)`.
     pub compass: Option<&'a str>,
+    /// The time of the running stopwatch.
+    pub stopwatch: Option<&'a str>,
+    /// The most urgent territory war.
+    pub war_alert: Option<&'a str>,
+    /// The bombs thrown on every world.
+    pub bombs: Option<&'a str>,
+    /// The XP of the profession in use.
+    pub profession: Option<&'a str>,
 }
 
 /// One row of a panel, with its color. Only lines put together for this frame are owned.
@@ -194,7 +203,11 @@ fn overlay_rows<'a>(view: &'a HudView, extras: &HudExtras<'a>, id: &str) -> Vec<
             tracker_row(view, true).into_iter().chain(chests).collect()
         }
         overlay_layout::RAID => tracker_row(view, false).into_iter().collect(),
-        overlay_layout::BUFFS => buff_rows(view),
+        overlay_layout::BUFFS => {
+            let mut rows = buff_rows(view);
+            rows.extend(activity_rows(extras));
+            rows
+        }
         overlay_layout::DPS => combat_line(extras)
             .map(|line| Row::line(line, SPELL_TEXT))
             .into_iter()
@@ -283,6 +296,23 @@ fn buff_rows(view: &HudView) -> Vec<Row<'_>> {
         rows.push(Row::line(line, TRACKER_TEXT));
     }
     rows
+}
+
+/// The stopwatch, the next war, the bombs and the profession XP, the most urgent first: what
+/// doesn't fit is cut from the bottom.
+fn activity_rows<'a>(extras: &HudExtras<'a>) -> impl Iterator<Item = Row<'a>> {
+    let stopwatch = extras
+        .stopwatch
+        .map(|time| Row::line(format!("Stopwatch {time}"), TEXT));
+    let lines = [
+        (extras.war_alert, ALERT_TEXT),
+        (extras.bombs, SPELL_TEXT),
+        (extras.profession, BADGE_TEXT),
+    ];
+    let lines = lines
+        .into_iter()
+        .filter_map(|(line, color)| Some(Row::line(line?, color)));
+    stopwatch.into_iter().chain(lines)
 }
 
 /// The territory, the guild that holds it, and the chat tab.
@@ -693,6 +723,10 @@ mod tests {
             total_chests: Some(42),
             active_chat_tab: Some("Guild"),
             compass: Some("◥ Q (142m SE)"),
+            stopwatch: Some("01:23.4"),
+            war_alert: Some("Ragni: war in 1m 05s"),
+            bombs: Some("Bombs: 1 | Loot NA1 9m 05s"),
+            profession: Some("Mining Lv. 72: +450 XP (900 XP/h)"),
         }
     }
 
@@ -752,7 +786,15 @@ mod tests {
         assert!(shows(overlay_layout::RAID).is_empty());
         assert_eq!(
             shows(overlay_layout::BUFFS),
-            ["Fire charge 80%", "Awakened 10/22", "Sprint 20/25"]
+            [
+                "Fire charge 80%",
+                "Awakened 10/22",
+                "Sprint 20/25",
+                "Stopwatch 01:23.4",
+                "Ragni: war in 1m 05s",
+                "Bombs: 1 | Loot NA1 9m 05s",
+                "Mining Lv. 72: +450 XP (900 XP/h)",
+            ]
         );
         assert_eq!(shows(overlay_layout::DPS), ["DPS 12345 | HPS 678"]);
         assert_eq!(shows(overlay_layout::EMERALDS), ["12le 3eb | 4le/h"]);

@@ -22,6 +22,9 @@ pub const MAP_KEY: &str = "key.keyboard.m";
 const CONTROL: u32 = 2;
 const ALT: u32 = 4;
 
+/// GUI pixels the map moves by for one step of a gamepad.
+const PAD_STEP: f64 = 24.0;
+
 const LEFT_BUTTON: i32 = 0;
 const RIGHT_BUTTON: i32 = 1;
 
@@ -181,6 +184,8 @@ pub struct WorldMapScreen {
     /// arrives before the next frame.
     swallow_char: Cell<bool>,
     snapshot: RefCell<Option<Snapshot>>,
+    /// Whether a gamepad moves the map, whose middle is then marked as where it points.
+    crosshair: bool,
 }
 
 impl Default for WorldMapScreen {
@@ -197,6 +202,7 @@ impl Default for WorldMapScreen {
             player: Cell::new(None),
             swallow_char: Cell::new(false),
             snapshot: RefCell::new(None),
+            crosshair: false,
         }
     }
 }
@@ -205,6 +211,7 @@ impl WorldMapScreen {
     /// Readies the map for opening: centered on the player if known, else where it was left.
     pub fn open_at(&mut self, player_pos: Option<[f64; 3]>) {
         self.drag_from = None;
+        self.crosshair = false;
         self.clear_search();
         self.player.set(player_pos.map(|[x, _, z]| (x, z)));
         if let Some([x, _, z]) = player_pos {
@@ -329,6 +336,11 @@ impl WorldMapScreen {
         if let Some(([x, _, z], yaw)) = player {
             let (x, y) = camera.world_to_screen(x, z);
             draw_player(draw, [x as f32, y as f32], yaw);
+        }
+        if self.crosshair {
+            let [x, y] = size.map(|length| (length / 2.0).floor());
+            draw.fill([x - 5.0, y, 11.0, 1.0], HIGHLIGHT);
+            draw.fill([x, y - 5.0, 1.0, 11.0], HIGHLIGHT);
         }
 
         let (x, z) = camera.screen_to_world(mouse[0], mouse[1]);
@@ -549,6 +561,23 @@ impl WorldMapScreen {
         } else {
             Flow::Continue
         }
+    }
+
+    /// Moves the view by gamepad steps, positive right and down.
+    pub fn pad_move(&mut self, x: f32, y: f32) -> Flow {
+        self.crosshair = true;
+        self.camera
+            .drag(-f64::from(x) * PAD_STEP, -f64::from(y) * PAD_STEP);
+        Flow::Cancel
+    }
+
+    /// Asks for a waypoint under the crosshair, or only shows it if it wasn't yet.
+    pub fn pad_confirm(&mut self, viewport: [f32; 2]) -> (Flow, Option<MapAction>) {
+        if !std::mem::replace(&mut self.crosshair, true) {
+            return (Flow::Cancel, None);
+        }
+        let middle = viewport.map(|length| length / 2.0);
+        self.mouse_pressed(middle, RIGHT_BUTTON, viewport)
     }
 
     /// Zooms by wheel notches, positive in, keeping the place under the mouse there.
@@ -1044,6 +1073,25 @@ mod tests {
         let tiles = &mut MapTileLoader::default();
         map.render(&mut recorder, mouse, player, waypoints, &territories, tiles);
         recorder
+    }
+
+    #[test]
+    fn a_gamepad_pans_and_marks_the_middle() {
+        let mut map = opened();
+        let before = middle(&map);
+        // The first press only shows where the waypoint would go.
+        assert_eq!(map.pad_confirm(VIEW), (Flow::Cancel, None));
+        assert_eq!(map.pad_move(1.0, 0.0), Flow::Cancel);
+        let after = middle(&map);
+        assert!(after.0 > before.0 && after.1 == before.1);
+        let (flow, action) = map.pad_confirm(VIEW);
+        assert_eq!(flow, Flow::Cancel);
+        let Some(MapAction::AddWaypoint { x, z, .. }) = action else {
+            panic!("no waypoint");
+        };
+        assert_eq!((x, z), (after.0.floor() as i32, after.1.floor() as i32));
+        map.open_at(None);
+        assert!(!map.crosshair);
     }
 
     #[test]

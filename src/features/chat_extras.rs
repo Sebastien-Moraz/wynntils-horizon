@@ -4,9 +4,6 @@
 //! A player can type any server text, after their name. The server's own announcements are
 //! therefore only read from the start of a line, and never with a `name:` before them.
 
-// Not wired to the hooks yet.
-#![allow(dead_code)]
-
 use crate::core::quests::{Coords, extract_coords};
 use crate::core::text_strip::clean;
 
@@ -56,7 +53,7 @@ impl BombKind {
 
     pub fn duration_secs(&self) -> u64 {
         match self {
-            Self::Dungeon | Self::LootChest => 10 * 60,
+            Self::Dungeon | Self::ProfessionSpeed => 10 * 60,
             _ => 20 * 60,
         }
     }
@@ -551,8 +548,8 @@ mod tests {
             ("Loot", BombKind::Loot, 20),
             ("Free Dungeon Entry", BombKind::Dungeon, 10),
             ("Dungeon", BombKind::Dungeon, 10),
-            ("Profession Speed", BombKind::ProfessionSpeed, 20),
-            ("More Chest Loot", BombKind::LootChest, 10),
+            ("Profession Speed", BombKind::ProfessionSpeed, 10),
+            ("More Chest Loot", BombKind::LootChest, 20),
             ("Party", BombKind::Other("Party".to_owned()), 20),
         ] {
             let found = bomb(&format!("A has thrown a {name} Bomb on AS1.")).unwrap();

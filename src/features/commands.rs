@@ -52,6 +52,32 @@ pub enum WynnCommand {
     Share,
     Quests,
     Discoveries,
+    FavAdd(String),
+    FavRemove(String),
+    FavList,
+    Stopwatch(StopwatchCommand),
+    Bombs,
+    Alerts,
+    WpChat,
+    /// The page and its name, or what is wrong with them.
+    BankName(Result<(u16, String), String>),
+    BankClear(Result<u16, String>),
+    BankList,
+    Professions,
+    Menu,
+    ConfigExport(String),
+    ConfigImport(String),
+    WsConnect(String),
+    WsDisconnect,
+    WsStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopwatchCommand {
+    Start,
+    Stop,
+    Reset,
+    Toggle,
 }
 
 const LITERAL_USAGES: &[&str] = &[
@@ -101,6 +127,26 @@ const LITERAL_USAGES: &[&str] = &[
     "wynn share",
     "wynn quests",
     "wynn discoveries",
+    "wynn fav add <name:text>",
+    "wynn fav remove <name:text>",
+    "wynn fav list",
+    "wynn stopwatch start",
+    "wynn stopwatch stop",
+    "wynn stopwatch reset",
+    "wynn stopwatch toggle",
+    "wynn bombs",
+    "wynn alerts",
+    "wynn wp chat",
+    "wynn bank name <page_and_name:text>",
+    "wynn bank clear <page:word>",
+    "wynn bank list",
+    "wynn prof",
+    "wynn menu",
+    "wynn config export <name:word>",
+    "wynn config import <name:word>",
+    "wynn ws connect <url:text>",
+    "wynn ws disconnect",
+    "wynn ws status",
 ];
 
 pub fn register(commands: &mut Vec<Command>) {
@@ -164,6 +210,29 @@ impl WynnCommand {
             ["wynn", "share"] => Some(Self::Share),
             ["wynn", "quests"] => Some(Self::Quests),
             ["wynn", "discoveries"] => Some(Self::Discoveries),
+            ["wynn", "fav", "add"] => arg.map(|name| Self::FavAdd(name.to_owned())),
+            ["wynn", "fav", "remove"] => arg.map(|name| Self::FavRemove(name.to_owned())),
+            ["wynn", "fav", "list"] => Some(Self::FavList),
+            ["wynn", "stopwatch", action] => Some(Self::Stopwatch(match *action {
+                "start" => StopwatchCommand::Start,
+                "stop" => StopwatchCommand::Stop,
+                "reset" => StopwatchCommand::Reset,
+                "toggle" => StopwatchCommand::Toggle,
+                _ => return None,
+            })),
+            ["wynn", "bombs"] => Some(Self::Bombs),
+            ["wynn", "alerts"] => Some(Self::Alerts),
+            ["wynn", "wp", "chat"] => Some(Self::WpChat),
+            ["wynn", "bank", "name"] => arg.map(|typed| Self::BankName(parse_page_name(typed))),
+            ["wynn", "bank", "clear"] => arg.map(|page| Self::BankClear(parse_page(page))),
+            ["wynn", "bank", "list"] => Some(Self::BankList),
+            ["wynn", "prof"] => Some(Self::Professions),
+            ["wynn", "menu"] => Some(Self::Menu),
+            ["wynn", "config", "export"] => arg.map(|name| Self::ConfigExport(name.to_owned())),
+            ["wynn", "config", "import"] => arg.map(|name| Self::ConfigImport(name.to_owned())),
+            ["wynn", "ws", "connect"] => arg.map(|url| Self::WsConnect(url.to_owned())),
+            ["wynn", "ws", "disconnect"] => Some(Self::WsDisconnect),
+            ["wynn", "ws", "status"] => Some(Self::WsStatus),
             _ => None,
         }
     }
@@ -194,6 +263,32 @@ impl WynnCommand {
             )],
             _ => Vec::new(),
         }
+    }
+}
+
+fn parse_page(page: &str) -> Result<u16, String> {
+    match page.trim().parse() {
+        Ok(page) if page > 0 => Ok(page),
+        _ => Err(format!("'{}' is not a page number", page.trim())),
+    }
+}
+
+/// Reads `<page> <name>`, whose name may have spaces.
+fn parse_page_name(typed: &str) -> Result<(u16, String), String> {
+    let (page, name) = typed.trim().split_once(' ').unwrap_or((typed, ""));
+    let page = parse_page(page)?;
+    match name.trim() {
+        "" => Err("Give the page a name: /wynn bank name <page> <name>".to_owned()),
+        name => Ok((page, name.to_owned())),
+    }
+}
+
+/// `lines`, or `none` if there are none.
+pub fn or_none(lines: Vec<String>, none: &str) -> Vec<String> {
+    if lines.is_empty() {
+        vec![none.to_owned()]
+    } else {
+        lines
     }
 }
 
@@ -434,6 +529,51 @@ mod tests {
         for line in ["wynn tab", "wynn profile", "wynn profile save"] {
             assert_eq!(parse(line, None), None, "{line}");
         }
+    }
+
+    #[test]
+    fn wave_six_paths() {
+        let parse = |line, arg| WynnCommand::from_parts(&literals(line), arg);
+        for (line, command) in [
+            ("wynn fav list", WynnCommand::FavList),
+            (
+                "wynn stopwatch toggle",
+                WynnCommand::Stopwatch(StopwatchCommand::Toggle),
+            ),
+            ("wynn bombs", WynnCommand::Bombs),
+            ("wynn alerts", WynnCommand::Alerts),
+            ("wynn wp chat", WynnCommand::WpChat),
+            ("wynn bank list", WynnCommand::BankList),
+            ("wynn prof", WynnCommand::Professions),
+            ("wynn menu", WynnCommand::Menu),
+            ("wynn ws disconnect", WynnCommand::WsDisconnect),
+            ("wynn ws status", WynnCommand::WsStatus),
+        ] {
+            assert_eq!(parse(line, None), Some(command), "{line}");
+        }
+        assert_eq!(
+            parse("wynn fav add", Some("Corkian War Pick")),
+            Some(WynnCommand::FavAdd("Corkian War Pick".into()))
+        );
+        assert_eq!(
+            parse("wynn ws connect", Some("wss://a.example/x")),
+            Some(WynnCommand::WsConnect("wss://a.example/x".into()))
+        );
+        assert_eq!(parse("wynn stopwatch lap", None), None);
+        assert_eq!(parse("wynn config export", None), None);
+    }
+
+    #[test]
+    fn bank_pages_are_a_number_then_a_name() {
+        assert_eq!(
+            parse_page_name("3 War gear"),
+            Ok((3, "War gear".to_owned()))
+        );
+        for typed in ["3", "3 ", "War gear", "0 x", "-1 x", "70000 x", ""] {
+            assert!(parse_page_name(typed).is_err(), "{typed}");
+        }
+        assert_eq!(parse_page(" 12 "), Ok(12));
+        assert!(parse_page("0").is_err());
     }
 
     #[test]

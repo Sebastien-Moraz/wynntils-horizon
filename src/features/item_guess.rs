@@ -1,8 +1,5 @@
 //! Item Guess, the items an unidentified box can hold, and the session's profession XP.
 
-// Until the tooltips, commands and HUD are wired to it.
-#![allow(dead_code)]
-
 use crate::core::items::Rarity;
 use crate::core::json::{self, JsonValue};
 use crate::core::text_strip::clean;
@@ -253,6 +250,7 @@ impl ItemGuessIndex {
         Self::from_json(&json)
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -489,6 +487,7 @@ impl ProfessionTracker {
             .map(|profession| self.line(profession, elapsed_secs))
     }
 
+    #[cfg(test)]
     pub fn reset(&mut self) {
         *self = Self::default();
     }

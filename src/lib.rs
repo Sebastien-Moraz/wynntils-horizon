@@ -7,6 +7,7 @@
 mod core;
 mod features;
 
+use std::borrow::Cow;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -14,12 +15,13 @@ use mod_api::text::{TextClick, TextStyle};
 use mod_api::{
     ClientChatReceivedEvent, ClientHost, ClientHttpResponseEvent, ClientTickPostEvent,
     CommandEvent, Flow, GuiLayerDrawEvent, GuiLayerPreEvent, Hooks, HttpOutcome, InputKeyEvent,
-    ItemIconDrawEvent, ItemTooltipEvent, KeyAction, KeyMappingPreEvent, MinimapMarkersEvent,
+    InteractionAttempt, InteractionKey, InteractionKeyMappingTriggeredEvent, ItemIconDrawEvent,
+    ItemTooltipEvent, KeyAction, KeyMappingPreEvent, MinimapMarkersEvent,
     RegisterClientCommandsEvent, RegisterHudElementsEvent, RegistrationContext,
-    RenderLevelStageEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
-    ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    RenderLevelStageEvent, ScreenActionPreEvent, ScreenCharTypedPreEvent, ScreenClosingEvent,
+    ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
     ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderForegroundEvent,
-    ScreenRenderPostEvent, ScreenRenderPreEvent, Text,
+    ScreenRenderPostEvent, ScreenRenderPreEvent, SoundPlay, Text, WebsocketEventEvent,
 };
 
 use crate::core::chat::{ChatFilter, ChatTab, FilterDecision};
@@ -36,9 +38,19 @@ use crate::core::tab_list::CharacterClass;
 use crate::core::text_strip::clean;
 use crate::core::waypoints::{Waypoint, WaypointKind, WaypointStore};
 use crate::features::api_sync::ApiSync;
-use crate::features::commands::{self, WynnCommand};
+use crate::features::chat_extras::{
+    BombTracker, ChatCoordsTracker, TerritoryAlertTracker, detect_mention, parse_bomb_bell,
+};
+use crate::features::combat_qol::{
+    DEFAULT_POTION_THRESHOLD, FavoritesStore, Stopwatch, VignetteState, draw_vignettes,
+    should_block_health_potion,
+};
+use crate::features::commands::{self, StopwatchCommand, WynnCommand};
 use crate::features::containers::ContainerSearch;
+use crate::features::gamepad_nav::{self, NavIntent};
 use crate::features::hud::HudExtras;
+use crate::features::inventory_extras::{BankKind, BankPageStore, banner_place, draw_page_banner};
+use crate::features::item_guess::{ItemGuessIndex, ProfessionTracker};
 use crate::features::item_guide::{self, ItemGuideScreen};
 use crate::features::live_trackers::LiveTrackers;
 use crate::features::lootrun_manager::LootrunManager;
@@ -50,6 +62,10 @@ use crate::features::territory_sync::TerritorySync;
 use crate::features::tm_sales::TradeSales;
 use crate::features::trade_market_ui::{self, TradeMarketState};
 use crate::features::world_map_screen::{MAP_KEY, MOD_ID, MapAction, WorldMapScreen};
+use crate::features::ws_sync::{PeerMember, WsSync};
+use crate::features::wynn_menu::{
+    MenuAction, WynnMenuScreen, export_config_file, import_config_file,
+};
 use crate::features::{
     chat_filter, config_store, containers, dump, hud, spell_cast, sync, tooltips, world_render,
 };
@@ -62,6 +78,11 @@ const PROFILES_FILE: &str = "profiles.toml";
 const EMERALD_TICKS: u64 = 20;
 /// The most items of one chat line that are described.
 const MAX_SHARED_ITEMS: usize = 4;
+/// The time between two looks at which page of a bank is open.
+const BANK_PAGE_TICKS: u64 = 4;
+/// How long the HUD shows a profession after its last XP.
+const PROFESSION_HUD_MS: u64 = 5 * 60 * 1_000;
+const MENTION_SOUND: &str = "minecraft:entity.experience_orb.pickup";
 
 /// Which of the mod's screens is on Horizon's mod screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +92,7 @@ enum ActiveModScreen {
     HudEditor,
     WorldMap,
     ItemGuide,
+    WynnMenu,
 }
 
 struct Shared {
@@ -118,6 +140,31 @@ struct Shared {
     /// The title and subtitle seen last, to read each only once.
     last_title: Option<[String; 2]>,
     tm_sales: TradeSales,
+    vignettes: VignetteState,
+    /// The clicks of the spell shown last tick, to tell when another one starts.
+    spell_clicks: Option<usize>,
+    favorites: FavoritesStore,
+    /// The valuables in the open chest, as of the last tick: once it closes they can't be read.
+    chest_valuables: Vec<String>,
+    stopwatch: Stopwatch,
+    bombs: BombTracker,
+    territory_alerts: TerritoryAlertTracker,
+    chat_coords: ChatCoordsTracker,
+    bank_pages: BankPageStore,
+    /// The personal storage opened last, which `/wynn bank` is about: no container is open while
+    /// a command is typed.
+    last_bank: BankKind,
+    /// The page the open storage shows.
+    bank_page: Option<u16>,
+    item_guess: ItemGuessIndex,
+    /// Whether the cached database is newer than `item_guess`, which is read when first needed.
+    item_guess_stale: bool,
+    professions: ProfessionTracker,
+    last_profession_ms: Option<u64>,
+    wynn_menu: WynnMenuScreen,
+    /// Closes the mod's screen on the next tick: the hooks that ask for it can't.
+    pending_close: bool,
+    ws_sync: WsSync,
 }
 
 impl Default for Shared {
@@ -178,6 +225,24 @@ impl Default for Shared {
             compass_line: None,
             last_title: None,
             tm_sales: TradeSales::load(),
+            vignettes: VignetteState::default(),
+            spell_clicks: None,
+            favorites: FavoritesStore::load(),
+            chest_valuables: Vec::new(),
+            stopwatch: Stopwatch::default(),
+            bombs: BombTracker::new(),
+            territory_alerts: TerritoryAlertTracker::new(),
+            chat_coords: ChatCoordsTracker::new(),
+            bank_pages: BankPageStore::load(),
+            last_bank: BankKind::Account,
+            bank_page: None,
+            item_guess: ItemGuessIndex::default(),
+            item_guess_stale: true,
+            professions: ProfessionTracker::default(),
+            last_profession_ms: None,
+            wynn_menu: WynnMenuScreen::default(),
+            pending_close: false,
+            ws_sync: WsSync::default(),
         }
     }
 }
@@ -208,7 +273,8 @@ impl Shared {
         if screen == ActiveModScreen::None {
             return;
         }
-        if host.mod_screen_open(MOD_ID) {
+        // From the menu to another screen, the mod's own screen is already open.
+        if host.mod_screen() == Some(MOD_ID) || host.mod_screen_open(MOD_ID) {
             self.active_screen = screen;
         } else {
             self.notices.push("Couldn't open the screen".to_owned());
@@ -268,6 +334,7 @@ impl Shared {
             return;
         };
         self.item_guide_stale = true;
+        self.item_guess_stale = true;
         if self.screen_of(host) == ActiveModScreen::ItemGuide
             && let Ok(json) = std::str::from_utf8(body)
             && self.item_guide.load_json(json).is_ok()
@@ -306,6 +373,136 @@ impl Shared {
             .add_custom(Waypoint::new(name, x, y, z, WaypointKind::Custom));
         self.refresh_waypoints();
         self.save_config();
+    }
+
+    fn menu_action(&mut self, host: &dyn ClientHost, action: MenuAction) {
+        match action {
+            MenuAction::None => {}
+            MenuAction::Close => self.pending_close = true,
+            MenuAction::OpenWorldMap => {
+                self.world_map.open_at(player_position(host));
+                self.pending_screen = ActiveModScreen::WorldMap;
+            }
+            MenuAction::OpenHudEditor => self.pending_screen = ActiveModScreen::HudEditor,
+            MenuAction::OpenItemGuide => {
+                let problems = self.open_item_guide();
+                self.notices.extend(problems);
+            }
+            MenuAction::ConfigChanged => self.apply_config(),
+        }
+    }
+
+    /// Makes settings just changed in `config` take effect, and saves them.
+    fn apply_config(&mut self) {
+        // `save_config` reads the HUD's switch from the state.
+        self.state.set_hud_enabled(self.config.hud_enabled);
+        if !self.config.spell_macros_enabled {
+            self.spell_queue.clear();
+        }
+        self.refresh_waypoints();
+        self.save_config();
+    }
+
+    fn import_config(&mut self, name: &str) -> String {
+        match import_config_file(name) {
+            Ok(config) => {
+                self.waypoints.custom = config.waypoints.clone();
+                self.spell_queue.set_interval(config.spell_tick_interval);
+                self.config = config;
+                self.apply_config();
+                format!("Settings '{name}' imported")
+            }
+            Err(error) => format!("Settings not imported: {error}"),
+        }
+    }
+
+    /// A key pressed on one of the mod's screens; `None` if none is open.
+    fn screen_key(
+        &mut self,
+        host: &dyn ClientHost,
+        screen: ActiveModScreen,
+        key: &str,
+        modifiers: u32,
+    ) -> Option<Flow> {
+        Some(match screen {
+            ActiveModScreen::HudEditor => self.hud_editor.key_pressed(key, modifiers),
+            ActiveModScreen::WorldMap => self.world_map.key_pressed_with_data(
+                key,
+                modifiers,
+                player_position(host),
+                &self.active_waypoints,
+                &self.territory_sync.index,
+            ),
+            ActiveModScreen::ItemGuide => self.item_guide.key_pressed(key, modifiers),
+            ActiveModScreen::WynnMenu => {
+                let (flow, action) = self.wynn_menu.key_pressed(key, modifiers, &mut self.config);
+                self.menu_action(host, action);
+                flow
+            }
+            ActiveModScreen::None => return None,
+        })
+    }
+
+    /// A gamepad action on one of the mod's screens. What a screen has no use for is left to the
+    /// game, which closes the screen on [`NavIntent::Cancel`].
+    fn navigate(
+        &mut self,
+        host: &dyn ClientHost,
+        screen: ActiveModScreen,
+        intent: NavIntent,
+    ) -> Flow {
+        use ActiveModScreen as Screen;
+
+        let viewport = self.last_viewport;
+        let key = match (screen, intent) {
+            (Screen::None, _) => return Flow::Continue,
+            (_, NavIntent::Cancel) => "key.keyboard.escape",
+
+            (Screen::WorldMap, NavIntent::Move(x, y)) => return self.world_map.pad_move(x, y),
+            (Screen::WorldMap, NavIntent::Zoom(notches)) => {
+                let middle = viewport.map(|length| length / 2.0);
+                let notches = f64::from(notches);
+                return self.world_map.mouse_scrolled(middle, notches, viewport);
+            }
+            (Screen::WorldMap, NavIntent::Confirm) => {
+                let (flow, action) = self.world_map.pad_confirm(viewport);
+                if let Some(action) = action {
+                    self.map_action(host, action);
+                }
+                return flow;
+            }
+            (Screen::WorldMap, NavIntent::NextTab) => "key.keyboard.t",
+            (Screen::WorldMap, NavIntent::PrevTab) => "key.keyboard.p",
+
+            (Screen::HudEditor, NavIntent::Confirm) => "key.keyboard.h",
+            (Screen::HudEditor, NavIntent::NextTab) => {
+                return self.hud_editor.cycle_selection(true);
+            }
+            (Screen::HudEditor, NavIntent::PrevTab) => {
+                return self.hud_editor.cycle_selection(false);
+            }
+
+            (Screen::ItemGuide, NavIntent::Move(x, _)) if x < 0.0 => "key.keyboard.page.up",
+            (Screen::ItemGuide, NavIntent::Move(x, _)) if x > 0.0 => "key.keyboard.page.down",
+            (Screen::ItemGuide, NavIntent::Zoom(notches)) => {
+                let notches = f64::from(notches);
+                return self.item_guide.scroll_details(notches, viewport);
+            }
+            (Screen::ItemGuide, NavIntent::NextTab) => return self.item_guide.cycle_category(true),
+            (Screen::ItemGuide, NavIntent::PrevTab) => {
+                return self.item_guide.cycle_category(false);
+            }
+
+            (Screen::WynnMenu, NavIntent::Confirm) => "key.keyboard.enter",
+            (Screen::WynnMenu, NavIntent::NextTab) => "key.keyboard.down",
+            (Screen::WynnMenu, NavIntent::PrevTab) => "key.keyboard.up",
+
+            (_, NavIntent::Move(x, y)) => gamepad_nav::arrow_key(x, y),
+            // A click where the pointer is, or its wheel.
+            (_, NavIntent::Confirm | NavIntent::Zoom(_)) => return Flow::Continue,
+        };
+        self.screen_key(host, screen, key, 0)
+            .unwrap_or(Flow::Continue)
     }
 
     fn save_profile(&mut self, name: String) -> String {
@@ -348,6 +545,140 @@ impl Shared {
     /// The monotonic clock of the live trackers.
     fn now_ms(&self) -> u64 {
         self.session_start.elapsed().as_millis() as u64
+    }
+
+    fn now_secs(&self) -> u64 {
+        self.now_ms() / 1_000
+    }
+
+    /// Flashes the screen's edges when a spell starts: its first click shows, or there are fewer
+    /// than in the one shown before.
+    fn watch_spell(&mut self) {
+        let clicks = self
+            .state
+            .spell()
+            .map(|spell| spell.0.iter().flatten().count());
+        if let Some(count) = clicks
+            && self.spell_clicks.is_none_or(|before| count < before)
+        {
+            let now_ms = self.now_ms();
+            self.vignettes.trigger_spell_flash(now_ms);
+        }
+        self.spell_clicks = clicks;
+    }
+
+    /// Reads what the open container has: a chest's valuables, or the page of a storage.
+    fn watch_container(&mut self, host: &dyn ClientHost) {
+        let kind = self.search.kind();
+        if matches!(kind, ContainerKind::LootChest | ContainerKind::RewardChest) {
+            // A chest already gone keeps what it had until its screen closes.
+            if let Some(names) = containers::valuables_left(host, &mut self.items, &self.favorites)
+            {
+                self.chest_valuables = names;
+            }
+        }
+        if let Some(bank) = BankKind::of(kind) {
+            self.last_bank = bank;
+            if self.ticks.is_multiple_of(BANK_PAGE_TICKS) {
+                self.bank_page = containers::storage_page(host).or(self.bank_page);
+            }
+        }
+    }
+
+    /// Sends the player's status to the companion server, if they connected to one.
+    fn share_status(&mut self, host: &mut dyn ClientHost) {
+        let now_ms = self.now_ms();
+        if !self.ws_sync.broadcast_due(now_ms) {
+            return;
+        }
+        let (Some(name), Some(pos)) = (player_name(host), player_position(host)) else {
+            return;
+        };
+        let (hp, max_hp) = self.state.health().unwrap_or_default();
+        let (mana, max_mana) = self.state.mana().unwrap_or_default();
+        let own = PeerMember {
+            name,
+            world: self.state.world().unwrap_or_default().to_owned(),
+            pos,
+            hp,
+            max_hp,
+            mana,
+            max_mana,
+            last_seen_secs: now_ms / 1_000,
+        };
+        self.ws_sync.broadcast(host, &own, now_ms);
+    }
+
+    /// Reads bombs, wars, profession XP, positions and mentions of the player from a chat line.
+    fn track_social_chat(&mut self, host: &dyn ClientHost, plain: &str, from_player: bool) {
+        let now_ms = self.now_ms();
+        let now_secs = now_ms / 1_000;
+        if !from_player {
+            if let Some(bomb) = parse_bomb_bell(plain, now_secs) {
+                self.bombs.prune(now_secs);
+                self.bombs.record(bomb);
+            }
+            self.territory_alerts.observe(plain, now_secs);
+            if self.professions.on_chat(plain) {
+                self.last_profession_ms = Some(now_ms);
+            }
+        }
+        let height = player_position(host).map_or(64.0, |[_, y, _]| y);
+        self.chat_coords.observe(plain, height);
+        if let Some(name) = player_name(host)
+            && detect_mention(plain, &name, &[]).is_some()
+        {
+            host.play_local_sound(&SoundPlay::ui(MENTION_SOUND), 0);
+        }
+    }
+
+    /// Adds a waypoint at the last position posted in chat.
+    fn add_chat_waypoint(&mut self) -> Vec<String> {
+        let Some((position, line)) = self.chat_coords.last_chat_coords.clone() else {
+            return vec!["No coordinates seen in chat yet".to_owned()];
+        };
+        let [x, y, z] = position.map(|axis| axis.floor() as i32);
+        let name = format!("Chat {x}, {z}");
+        let answer = format!("Waypoint '{name}' added at ({x}, {y}, {z}), from: {line}");
+        self.waypoints
+            .add_custom(Waypoint::new(name, x, y, z, WaypointKind::Custom));
+        self.refresh_waypoints();
+        self.save_config();
+        vec![answer]
+    }
+
+    fn run_stopwatch(&mut self, command: StopwatchCommand) -> String {
+        let now_ms = self.now_ms();
+        match command {
+            StopwatchCommand::Start => self.stopwatch.start(now_ms),
+            StopwatchCommand::Stop => self.stopwatch.stop(now_ms),
+            StopwatchCommand::Reset => self.stopwatch.reset(),
+            StopwatchCommand::Toggle => self.stopwatch.toggle(now_ms),
+        }
+        let state = if self.stopwatch.is_running() {
+            "running"
+        } else {
+            "stopped"
+        };
+        format!(
+            "Stopwatch {state}: {}",
+            self.stopwatch.format_elapsed(now_ms)
+        )
+    }
+
+    /// `answer`, or why the favorites couldn't be saved.
+    fn save_favorites(&self, answer: String) -> String {
+        match self.favorites.save() {
+            Ok(()) => answer,
+            Err(error) => format!("{answer}, but not saved: {error}"),
+        }
+    }
+
+    fn save_bank_pages(&self, answer: String) -> String {
+        match self.bank_pages.save() {
+            Ok(()) => answer,
+            Err(error) => format!("{answer}, but not saved: {error}"),
+        }
     }
 
     /// Replaces the waypoint of the last death.
@@ -449,6 +780,10 @@ fn player_position(host: &dyn ClientHost) -> Option<[f64; 3]> {
         .map(|[x, y, z]| [x, y - EYE_HEIGHT, z])
 }
 
+fn player_name(host: &dyn ClientHost) -> Option<String> {
+    host.local_player()?.name(host)
+}
+
 /// Records the hovered listing's price and adds what is known of the item's prices.
 fn add_price_lines(
     host: &dyn ClientHost,
@@ -519,6 +854,11 @@ impl WynntilsMod {
 #[mod_api::horizon_mod]
 impl Hooks for WynntilsMod {
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
+        // Unlocked first: closing the screen may call `screen_closing` at once.
+        let close = std::mem::take(&mut self.shared().pending_close);
+        if close {
+            host.mod_screen_close(MOD_ID);
+        }
         let shared = &mut *self.shared();
         let title = sync::sync(host, &mut shared.state, shared.ticks);
         if title != shared.last_title {
@@ -541,6 +881,9 @@ impl Hooks for WynntilsMod {
                 shared.record_death(wp);
             }
             shared.select_class_profile();
+            shared.watch_spell();
+            shared.watch_container(host);
+            shared.share_status(host);
             if shared.ticks.is_multiple_of(EMERALD_TICKS) {
                 shared.count_emeralds(host);
             }
@@ -564,7 +907,7 @@ impl Hooks for WynntilsMod {
 
     fn client_chat_received(
         &self,
-        _: &mut dyn ClientHost,
+        host: &mut dyn ClientHost,
         event: &mut ClientChatReceivedEvent<'_>,
     ) -> Flow {
         let plain = event.message.plain();
@@ -580,6 +923,7 @@ impl Hooks for WynntilsMod {
         if shared.state.on_wynncraft() {
             // Before the filter, which hides lines of other tabs.
             shared.track_chat(&plain);
+            shared.track_social_chat(host, &plain, event.player_message.is_some());
             let tab = shared.active_chat_tab;
             let result = chat_filter::process_styled(event.message, &mut shared.chat_filter, tab);
             if !result.said && event.player_message.is_none() {
@@ -627,6 +971,13 @@ impl Hooks for WynntilsMod {
         }
     }
 
+    fn websocket_event(&self, _: &mut dyn ClientHost, event: &mut WebsocketEventEvent<'_>) {
+        let mut shared = self.shared();
+        let now_secs = shared.now_secs();
+        let notice = shared.ws_sync.handle_event(event, now_secs);
+        shared.notices.extend(notice);
+    }
+
     fn register_hud_elements(
         &self,
         _: &RegistrationContext,
@@ -653,11 +1004,18 @@ impl Hooks for WynntilsMod {
         if event.layer != hud::ELEMENT || host.debug_overlay_visible() {
             return;
         }
-        let mut shared = self.shared();
+        let shared = &mut *self.shared();
         shared.last_viewport = event.draw.size();
         // The editor draws its own preview.
         if shared.screen_of(host) == ActiveModScreen::HudEditor {
             return;
+        }
+        // Under the panels, and off along with them.
+        if shared.state.on_wynncraft() && shared.state.hud_enabled() {
+            let [width, height] = shared.last_viewport.map(|length| length.ceil() as i32);
+            let now_ms = shared.now_ms();
+            let vignettes = &mut shared.vignettes;
+            draw_vignettes(event.draw, width, height, &shared.state, now_ms, vignettes);
         }
         let Some(view) = shared.state.hud() else {
             return;
@@ -691,6 +1049,17 @@ impl Hooks for WynntilsMod {
         let trackers = &shared.live_trackers;
         let per_second = |value: f64| Some(value as u64).filter(|&value| value > 0);
         let total_chests = Some(trackers.chests.total_chests()).filter(|&total| total > 0);
+        let now_secs = now_ms / 1_000;
+        let stopwatch = shared
+            .stopwatch
+            .is_running()
+            .then(|| shared.stopwatch.format_elapsed(now_ms));
+        let war_alert = shared.territory_alerts.hud_summary(now_secs);
+        let bombs = shared.bombs.hud_summary(now_secs);
+        let profession = shared
+            .last_profession_ms
+            .filter(|&last| now_ms.saturating_sub(last) < PROFESSION_HUD_MS)
+            .and_then(|_| shared.professions.hud_summary(now_secs));
         let extras = HudExtras {
             territory: territory.map(|territory| territory.name.as_str()),
             territory_guild: guild.as_deref(),
@@ -702,6 +1071,10 @@ impl Hooks for WynntilsMod {
             total_chests,
             active_chat_tab: Some(chat_tab_label(shared.active_chat_tab)),
             compass: shared.compass_line.as_deref(),
+            stopwatch: stopwatch.as_deref(),
+            war_alert: war_alert.as_deref(),
+            bombs: bombs.as_deref(),
+            profession: profession.as_deref(),
         };
         hud::draw_with_layout_extras(event.draw, &view, layout, &extras);
     }
@@ -713,6 +1086,15 @@ impl Hooks for WynntilsMod {
         }
         if shared.config.tooltip_rolls {
             tooltips::enrich(host, event, &shared.api_sync.db, &mut shared.items);
+        }
+        if tooltips::is_unidentified(host, event.stack) {
+            // Read only once, even if it can't be: it is large.
+            if std::mem::take(&mut shared.item_guess_stale)
+                && let Ok(index) = ItemGuessIndex::load_cached()
+            {
+                shared.item_guess = index;
+            }
+            tooltips::add_guess_lines(host, event, &shared.item_guess);
         }
         if shared.search.kind() == ContainerKind::TradeMarket {
             add_price_lines(host, event, &mut shared.trade_market);
@@ -755,6 +1137,13 @@ impl Hooks for WynntilsMod {
             if shared.search.kind() == ContainerKind::TradeMarket {
                 trade_market_ui::draw_quick_filters(event.draw, event.screen);
             }
+            if let Some(bank) = BankKind::of(shared.search.kind())
+                && let Some(page) = shared.bank_page
+                && let Some(name) = shared.bank_pages.get_name(bank, page)
+            {
+                let [x, y, width] = banner_place(event.screen.rect, event.draw.size());
+                draw_page_banner(event.draw, x, y, width, page, Some(name));
+            }
         }
     }
 
@@ -772,11 +1161,18 @@ impl Hooks for WynntilsMod {
             }
             ActiveModScreen::WorldMap => {
                 shared.last_viewport = event.draw.size();
+                let now_secs = shared.now_secs();
+                let peers = shared.ws_sync.peers_in(shared.state.world(), now_secs);
+                let mut waypoints = Cow::Borrowed(&shared.active_waypoints);
+                if !peers.is_empty() {
+                    let markers = world_render::peer_waypoints(&peers);
+                    waypoints.to_mut().extend(markers);
+                }
                 shared.world_map.draw(
                     event.draw,
                     event.screen,
                     player_position(host).map(|at| (at, host.local_rotation().map(|[yaw, _]| yaw))),
-                    &shared.active_waypoints,
+                    &waypoints,
                     &shared.territory_sync.index,
                     &mut shared.map_tiles,
                 );
@@ -784,6 +1180,12 @@ impl Hooks for WynntilsMod {
             ActiveModScreen::ItemGuide => {
                 shared.last_viewport = event.draw.size();
                 shared.item_guide.draw(event.draw);
+            }
+            ActiveModScreen::WynnMenu => {
+                shared.last_viewport = event.draw.size();
+                shared
+                    .wynn_menu
+                    .draw(event.draw, event.screen.mouse, &shared.config);
             }
         }
     }
@@ -814,6 +1216,15 @@ impl Hooks for WynntilsMod {
                 return shared
                     .item_guide
                     .mouse_pressed(mouse, event.button, viewport);
+            }
+            ActiveModScreen::WynnMenu => {
+                let config = &mut shared.config;
+                let (flow, action) =
+                    shared
+                        .wynn_menu
+                        .mouse_pressed(mouse, event.button, viewport, config);
+                shared.menu_action(host, action);
+                return flow;
             }
             ActiveModScreen::None => {}
         }
@@ -851,7 +1262,9 @@ impl Hooks for WynntilsMod {
                     .world_map
                     .mouse_dragged(mouse, event.button, viewport)
             }
-            ActiveModScreen::ItemGuide | ActiveModScreen::None => Flow::Continue,
+            ActiveModScreen::ItemGuide | ActiveModScreen::WynnMenu | ActiveModScreen::None => {
+                Flow::Continue
+            }
         }
     }
 
@@ -864,7 +1277,7 @@ impl Hooks for WynntilsMod {
         match shared.screen_of(host) {
             ActiveModScreen::HudEditor => shared.hud_editor.mouse_released(event.button),
             ActiveModScreen::WorldMap => shared.world_map.mouse_released(event.button),
-            ActiveModScreen::ItemGuide => Flow::Continue,
+            ActiveModScreen::ItemGuide | ActiveModScreen::WynnMenu => Flow::Continue,
             ActiveModScreen::None => shared.search.mouse_released(event.button),
         }
     }
@@ -882,8 +1295,22 @@ impl Hooks for WynntilsMod {
             ActiveModScreen::ItemGuide => {
                 shared.item_guide.mouse_scrolled(mouse, notches, viewport)
             }
-            ActiveModScreen::HudEditor | ActiveModScreen::None => Flow::Continue,
+            ActiveModScreen::HudEditor | ActiveModScreen::WynnMenu | ActiveModScreen::None => {
+                Flow::Continue
+            }
         }
+    }
+
+    fn screen_action_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenActionPreEvent<'_>,
+    ) -> Flow {
+        let shared = &mut *self.shared();
+        let screen = shared.screen_of(host);
+        gamepad_nav::from_event(event).map_or(Flow::Continue, |intent| {
+            shared.navigate(host, screen, intent)
+        })
     }
 
     fn screen_key_pressed_pre(
@@ -892,24 +1319,9 @@ impl Hooks for WynntilsMod {
         event: &mut ScreenKeyPressedPreEvent<'_>,
     ) -> Flow {
         let shared = &mut *self.shared();
-        match shared.screen_of(host) {
-            ActiveModScreen::HudEditor => {
-                return shared.hud_editor.key_pressed(event.key, event.modifiers);
-            }
-            ActiveModScreen::WorldMap => {
-                let player = player_position(host);
-                return shared.world_map.key_pressed_with_data(
-                    event.key,
-                    event.modifiers,
-                    player,
-                    &shared.active_waypoints,
-                    &shared.territory_sync.index,
-                );
-            }
-            ActiveModScreen::ItemGuide => {
-                return shared.item_guide.key_pressed(event.key, event.modifiers);
-            }
-            ActiveModScreen::None => {}
+        let screen = shared.screen_of(host);
+        if let Some(flow) = shared.screen_key(host, screen, event.key, event.modifiers) {
+            return flow;
         }
         if shared.state.on_wynncraft() {
             let search = &mut shared.search;
@@ -927,7 +1339,7 @@ impl Hooks for WynntilsMod {
         match shared.screen_of(host) {
             ActiveModScreen::WorldMap => return shared.world_map.char_typed(event.c),
             ActiveModScreen::ItemGuide => return shared.item_guide.char_typed(event.c),
-            ActiveModScreen::HudEditor | ActiveModScreen::None => {}
+            ActiveModScreen::HudEditor | ActiveModScreen::WynnMenu | ActiveModScreen::None => {}
         }
         if shared.state.on_wynncraft() {
             return shared.search.char_typed(event.screen, event.c);
@@ -939,6 +1351,13 @@ impl Hooks for WynntilsMod {
         let mut shared = self.shared();
         shared.search.screen_closed();
         shared.track_container(None, ContainerKind::NonContainer);
+        shared.bank_page = None;
+        let left = std::mem::take(&mut shared.chest_valuables);
+        if !left.is_empty() {
+            shared
+                .notices
+                .push(format!("Left in the chest: {}", left.join(", ")));
+        }
         // Not gated on `mod_screen`, which may no longer name the screen being replaced.
         if shared.active_screen == ActiveModScreen::HudEditor && shared.hud_editor.take_dirty() {
             let _ = overlay_editor::save_layout(shared.hud_editor.layout());
@@ -951,11 +1370,43 @@ impl Hooks for WynntilsMod {
         host: &mut dyn ClientHost,
         event: &mut KeyMappingPreEvent<'_>,
     ) -> Flow {
-        let shared = self.shared();
+        let shared = &mut *self.shared();
         if shared.state.on_wynncraft() {
-            return containers::check_drop_lock(host, event, &shared.config);
+            let (config, favorites) = (&shared.config, &shared.favorites);
+            return containers::check_drop_lock(host, event, config, favorites, &mut shared.items);
         }
         Flow::Continue
+    }
+
+    /// Keeps healing potions from being drunk near full health, by mouse and gamepad alike.
+    fn interaction_key_mapping_triggered(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut InteractionKeyMappingTriggeredEvent,
+    ) -> Flow {
+        if event.key != InteractionKey::Use {
+            return Flow::Continue;
+        }
+        let mut shared = self.shared();
+        if !shared.state.on_wynncraft() {
+            return Flow::Continue;
+        }
+        let name = host
+            .local_held_stack(event.hand)
+            .and_then(|stack| stack.display_name_plain(host));
+        let blocked = name.is_some_and(|name| {
+            should_block_health_potion(&name, &shared.state, DEFAULT_POTION_THRESHOLD)
+        });
+        if !blocked {
+            return Flow::Continue;
+        }
+        // A held button asks again and again.
+        if event.attempt == InteractionAttempt::Press {
+            let notice = "Healing potion not used: your health is almost full";
+            shared.notices.push(notice.to_owned());
+        }
+        event.swing_hand = false;
+        Flow::Cancel
     }
 
     fn input_key(&self, host: &mut dyn ClientHost, event: &mut InputKeyEvent<'_>) {
@@ -997,6 +1448,10 @@ impl Hooks for WynntilsMod {
                 &shared.active_waypoints,
                 shared.config.show_waypoints_minimap,
             );
+            let peers = shared
+                .ws_sync
+                .peers_in(shared.state.world(), shared.now_secs());
+            world_render::fill_minimap_peers(event, &peers);
         }
     }
 
@@ -1181,6 +1636,91 @@ impl Hooks for WynntilsMod {
                 shared.quest_compass.format_quests(&shared.state)
             }
             WynnCommand::Discoveries => self.shared().quest_compass.format_discoveries(),
+            WynnCommand::FavAdd(name) => {
+                let mut shared = self.shared();
+                vec![if shared.favorites.add(&name) {
+                    shared.save_favorites(format!("'{name}' is now a favorite"))
+                } else {
+                    format!("'{name}' is already a favorite")
+                }]
+            }
+            WynnCommand::FavRemove(name) => {
+                let mut shared = self.shared();
+                vec![if shared.favorites.remove(&name) {
+                    shared.save_favorites(format!("'{name}' is no longer a favorite"))
+                } else {
+                    format!("'{name}' is not a favorite")
+                }]
+            }
+            WynnCommand::FavList => self.shared().favorites.format_favorites(),
+            WynnCommand::Stopwatch(command) => vec![self.shared().run_stopwatch(command)],
+            WynnCommand::Bombs => {
+                let shared = self.shared();
+                let lines = shared.bombs.format_bombs(shared.now_secs());
+                commands::or_none(lines, "No active bombs announced")
+            }
+            WynnCommand::Alerts => {
+                let shared = self.shared();
+                let lines = shared.territory_alerts.format_alerts(shared.now_secs());
+                commands::or_none(lines, "No territory under attack")
+            }
+            WynnCommand::WpChat => self.shared().add_chat_waypoint(),
+            WynnCommand::BankName(Ok((page, name))) => {
+                let mut shared = self.shared();
+                let bank = shared.last_bank;
+                shared.bank_pages.set_name(bank, page, &name);
+                let answer = format!("{} page {page} named '{name}'", bank.label());
+                vec![shared.save_bank_pages(answer)]
+            }
+            WynnCommand::BankClear(Ok(page)) => {
+                let mut shared = self.shared();
+                let bank = shared.last_bank;
+                vec![match shared.bank_pages.remove_name(bank, page) {
+                    Some(name) => {
+                        let answer = format!("{} page {page} is no longer '{name}'", bank.label());
+                        shared.save_bank_pages(answer)
+                    }
+                    None => format!("{} page {page} has no name", bank.label()),
+                }]
+            }
+            WynnCommand::BankName(Err(error)) | WynnCommand::BankClear(Err(error)) => vec![error],
+            WynnCommand::BankList => {
+                let lines = self.shared().bank_pages.format_list();
+                commands::or_none(lines, "No named pages: /wynn bank name <page> <name>")
+            }
+            WynnCommand::Professions => {
+                let shared = self.shared();
+                shared.professions.format_summary(shared.now_secs())
+            }
+            WynnCommand::Menu => {
+                self.shared().pending_screen = ActiveModScreen::WynnMenu;
+                Vec::new()
+            }
+            WynnCommand::ConfigExport(name) => {
+                let mut shared = self.shared();
+                // Brings `config` up to date with the switches and waypoints kept elsewhere.
+                shared.save_config();
+                vec![match export_config_file(&shared.config, &name) {
+                    Ok(path) => format!("Settings exported to {}", path.display()),
+                    Err(error) => format!("Settings not exported: {error}"),
+                }]
+            }
+            WynnCommand::ConfigImport(name) => vec![self.shared().import_config(&name)],
+            WynnCommand::WsConnect(url) => vec![match self.shared().ws_sync.connect(host, &url) {
+                Ok(()) => "Connecting to the companion server: it will be sent your name, world, \
+                           position, health and mana"
+                    .to_owned(),
+                Err(error) => error,
+            }],
+            WynnCommand::WsDisconnect => vec![if self.shared().ws_sync.disconnect(host) {
+                "Companion sync disconnected".to_owned()
+            } else {
+                "Companion sync is already off".to_owned()
+            }],
+            WynnCommand::WsStatus => {
+                let shared = self.shared();
+                shared.ws_sync.format_status(shared.now_secs())
+            }
             other => {
                 let mut shared = self.shared();
                 let should_save = matches!(other, WynnCommand::ToggleHud);

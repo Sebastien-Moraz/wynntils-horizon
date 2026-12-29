@@ -6,13 +6,16 @@ use mod_api::{
 };
 
 use crate::core::lootrun::LootrunPath;
-use crate::core::waypoints::Waypoint;
+use crate::core::waypoints::{Waypoint, WaypointKind};
+use crate::features::ws_sync::PeerMember;
 
 const WAYPOINT_BEAM_HEIGHT: u32 = 256;
 /// How far above its block a waypoint's label floats.
 const WAYPOINT_LABEL_HEIGHT: f64 = 3.0;
 
 const PATH_WIDTH: f32 = 2.5;
+
+const PEER_COLOR: u32 = 0xFF55_FFFF;
 
 const CHEST_BEAM_HEIGHT: u32 = 12;
 const CHEST_COLOR: u32 = 0xBBFF_D700;
@@ -120,6 +123,32 @@ pub fn fill_minimap_markers(
     }));
 }
 
+/// Marks the companion server's members on the minimap, at its rim if they are off it.
+pub fn fill_minimap_peers(event: &mut MinimapMarkersEvent<'_>, peers: &[&PeerMember]) {
+    event.markers.extend(peers.iter().map(|peer| {
+        let [x, _, z] = peer.pos;
+        let mut marker = MinimapMarker::new([x, z]);
+        marker.rgb = PEER_COLOR & 0x00FF_FFFF;
+        marker.label = peer.name.clone();
+        marker.clamp_to_edge = true;
+        marker
+    }));
+}
+
+/// The members as markers for the world map, named with their health.
+pub fn peer_waypoints(peers: &[&PeerMember]) -> Vec<Waypoint> {
+    peers
+        .iter()
+        .map(|peer| {
+            let [x, y, z] = peer.pos.map(|axis| axis.floor() as i32);
+            let name = format!("{} ({}/{} HP)", peer.name, peer.hp, peer.max_hp);
+            let mut marker = Waypoint::new(name, x, y, z, WaypointKind::Custom);
+            marker.color = PEER_COLOR;
+            marker
+        })
+        .collect()
+}
+
 /// The centre of a block's bottom face.
 fn block_foot(x: i32, y: i32, z: i32) -> [f64; 3] {
     [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5]
@@ -131,7 +160,6 @@ mod tests {
 
     use super::*;
     use crate::core::lootrun::{ChestNode, PathPoint};
-    use crate::core::waypoints::WaypointKind;
 
     #[derive(Default)]
     struct Recorder {
@@ -285,6 +313,34 @@ mod tests {
             assert_eq!(!draw.texts.is_empty(), expected, "{stage:?}");
             assert_eq!(!draw.batches.is_empty(), expected, "{stage:?}");
         }
+    }
+
+    #[test]
+    fn peers_are_marked_on_both_maps() {
+        let peer = PeerMember {
+            name: "Salted".into(),
+            world: "WC1".into(),
+            pos: [10.5, 64.0, -0.5],
+            hp: 50,
+            max_hp: 100,
+            mana: 0,
+            max_mana: 0,
+            last_seen_secs: 0,
+        };
+        let mut markers = Vec::new();
+        let mut event = MinimapMarkersEvent {
+            markers: &mut markers,
+        };
+        fill_minimap_peers(&mut event, &[&peer]);
+        let mut expected = MinimapMarker::new([10.5, -0.5]);
+        expected.rgb = 0x55_FFFF;
+        expected.label = "Salted".into();
+        expected.clamp_to_edge = true;
+        assert_eq!(markers, [expected]);
+
+        let shown = peer_waypoints(&[&peer]);
+        assert_eq!(shown[0].name, "Salted (50/100 HP)");
+        assert_eq!([shown[0].x, shown[0].y, shown[0].z], [10, 64, -1]);
     }
 
     #[test]

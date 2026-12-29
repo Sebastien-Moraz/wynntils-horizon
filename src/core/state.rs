@@ -193,6 +193,22 @@ impl WynnState {
         Some((health.current, health.max))
     }
 
+    /// The current and maximum mana, as last shown by the action bar.
+    pub fn mana(&self) -> Option<(u32, u32)> {
+        let mana = self.session.mana?;
+        Some((mana.current, mana.max))
+    }
+
+    /// The spell being cast, while the action bar shows it.
+    pub fn spell(&self) -> Option<SpellCast> {
+        self.session.spell
+    }
+
+    /// The id of the world the player is in, such as `WC12`.
+    pub fn world(&self) -> Option<&str> {
+        self.session.world()
+    }
+
     pub fn character_class(&self) -> Option<CharacterClass> {
         self.session.character.as_ref().and_then(|c| c.class)
     }

@@ -3,7 +3,6 @@
 //!
 //! The screen only changes the [`Config`] it is given. Whoever opens it opens the other screens,
 //! closes this one, and saves the settings, as the [`MenuAction`] asks.
-#![allow(dead_code)] // Until the menu is wired up.
 
 use std::path::{Path, PathBuf};
 

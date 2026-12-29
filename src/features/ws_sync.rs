@@ -12,7 +12,6 @@
 //! what it sends is checked, bounded, and only ever displayed.
 //!
 //! Every `now` must come from one monotonic clock, such as the live trackers'.
-#![allow(dead_code)] // Until `lib.rs` uses it.
 
 use std::collections::BTreeMap;
 
@@ -367,6 +366,14 @@ impl WsSync {
             .values()
             .filter(|peer| !peer.is_stale(now_secs))
             .collect()
+    }
+
+    /// The [`peers`](Self::peers) of the player's own `world`. Those whose world isn't known are
+    /// left out: their position would mislead.
+    pub fn peers_in(&self, world: Option<&str>, now_secs: u64) -> Vec<&PeerMember> {
+        let mut peers = self.peers(now_secs);
+        peers.retain(|peer| world.is_some_and(|world| world.eq_ignore_ascii_case(&peer.world)));
+        peers
     }
 
     /// The lines of `/wynn ws status`.

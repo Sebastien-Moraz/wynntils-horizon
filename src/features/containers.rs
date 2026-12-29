@@ -3,17 +3,24 @@
 use std::collections::HashMap;
 
 use mod_api::{
-    ClientHost, DrawContext, Flow, ItemIconDrawEvent, KeyMappingPreEvent, ScreenView, Text,
+    ClientHost, DrawContext, Flow, ItemIconDrawEvent, ItemStack, KeyMappingPreEvent, ScreenView,
+    Text,
 };
 
 use crate::core::config::Config;
 use crate::core::containers::ContainerKind;
+use crate::core::emeralds::parse_emerald_pouch;
 use crate::core::item_cache::{ItemCache, fingerprint};
 use crate::core::items::{ItemKind, WynnItem};
 use crate::core::search::{ItemFilterQuery, SearchBox};
 use crate::core::styled_text::StyledText;
 use crate::core::trade_market::{TradeListing, TradeStatus};
+use crate::features::combat_qol::{FavoritesStore, chest_has_valuables};
+use crate::features::inventory_extras::{
+    draw_slot_bar, durability_color, parse_durability_or_charges, pouch_fill_ratio, shown_page,
+};
 use crate::features::styled_text::from_mod_text;
+use crate::features::tooltips;
 
 /// A slot's icon is this many GUI pixels square.
 const SLOT: f32 = 16.0;
@@ -27,6 +34,7 @@ const FULFILLED_TEXT: u32 = 0xFF55_FFFF;
 const LOCK: u32 = 0xEEFF_D700;
 const MATCH_BORDER: u32 = 0xCCFF_FF00;
 const MISMATCH_DIM: u32 = 0x9900_0000;
+const POUCH_BAR: u32 = 0xFF3F_D060;
 
 const BAR_WIDTH: f32 = 120.0;
 const BAR_HEIGHT: f32 = 13.0;
@@ -50,6 +58,11 @@ const CLEAR: &str = "×";
 
 /// Listings remembered at once: far more than a page of the market has.
 const MAX_LISTINGS: usize = 512;
+/// Slot bars remembered at once: several banks' worth.
+const MAX_BARS: usize = 512;
+
+/// The slots of the player's own inventory, which come last in a container's menu.
+const INVENTORY_SLOTS: usize = 36;
 
 const LEFT_BUTTON: i32 = 0;
 /// GLFW's modifier bits.
@@ -71,6 +84,7 @@ pub struct ContainerSearch {
     marks: Vec<SlotMarks>,
     query: TypedQuery,
     listings: ListingStatuses,
+    bars: SlotBars,
 }
 
 /// The search bar's text as a typed query, parsed again only once the text changes.
@@ -109,6 +123,35 @@ impl ListingStatuses {
     }
 }
 
+/// How far to fill a slot's bar, from 0 to 1, and its colour.
+type SlotBar = (f32, u32);
+
+/// The bars of the items drawn by their texts, as the same slots are drawn every frame.
+#[derive(Default)]
+struct SlotBars(HashMap<u64, Option<SlotBar>>);
+
+impl SlotBars {
+    fn get_or_read(&mut self, name: &str, lore: &[String]) -> Option<SlotBar> {
+        if self.0.len() >= MAX_BARS {
+            self.0.clear();
+        }
+        *self
+            .0
+            .entry(fingerprint("", name, lore))
+            .or_insert_with(|| slot_bar(name, lore))
+    }
+}
+
+/// An Emerald Pouch's content, or else the durability or charges the lore gives.
+fn slot_bar(name: &str, lore: &[String]) -> Option<SlotBar> {
+    if let Some((tier, held)) = parse_emerald_pouch(name, lore) {
+        return Some((pouch_fill_ratio(tier, held.0), POUCH_BAR));
+    }
+    let (current, max) = parse_durability_or_charges(lore)?;
+    let ratio = current as f32 / max as f32;
+    Some((ratio, durability_color(ratio)))
+}
+
 /// What goes over the icon of the slot at `at`.
 struct SlotMarks {
     at: [f32; 2],
@@ -118,6 +161,7 @@ struct SlotMarks {
     locked: bool,
     /// Whether the search finds the item; `None` without a search.
     found: Option<bool>,
+    bar: Option<SlotBar>,
 }
 
 enum Badge {
@@ -299,27 +343,26 @@ pub fn draw_slot(
         status: None,
         locked: is_locked(config, event.slot),
         found: None,
+        bar: None,
     };
-    // Reading the item copies its texts, and this runs for every slot of every frame.
-    if config.rarity_highlights || searching || in_market {
-        let name = event.stack.display_name_plain(host).unwrap_or_default();
-        let lore = event.stack.lore(host);
-        let lore: Vec<String> = lore.iter().map(|line| line.plain()).collect();
-        if config.rarity_highlights || searching {
-            let item = items.get_or_parse(&event.stack.item().id(host), &name, &lore);
-            if config.rarity_highlights
-                && let Some(item) = item
-            {
-                draw_rarity(event.draw, event.at, item);
-                marks.badge = badge(&item.kind);
-            }
-            if searching {
-                marks.found = search.finds(&name, item);
-            }
+    let name = event.stack.display_name_plain(host).unwrap_or_default();
+    let lore = event.stack.lore(host);
+    let lore: Vec<String> = lore.iter().map(|line| line.plain()).collect();
+    marks.bar = search.bars.get_or_read(&name, &lore);
+    if config.rarity_highlights || searching {
+        let item = items.get_or_parse(&event.stack.item().id(host), &name, &lore);
+        if config.rarity_highlights
+            && let Some(item) = item
+        {
+            draw_rarity(event.draw, event.at, item);
+            marks.badge = badge(&item.kind);
         }
-        if in_market {
-            marks.status = search.listings.get_or_parse(&name, &lore);
+        if searching {
+            marks.found = search.finds(&name, item);
         }
+    }
+    if in_market {
+        marks.status = search.listings.get_or_parse(&name, &lore);
     }
     if in_container {
         search.marks.push(marks);
@@ -328,25 +371,72 @@ pub fn draw_slot(
     }
 }
 
-/// Cancels the drop key when the selected hotbar slot is locked, and says so in the chat.
+/// The items of the open container's own slots, without the player's inventory. `None` if no
+/// container is open.
+fn container_stacks(host: &dyn ClientHost) -> Option<Vec<(usize, ItemStack)>> {
+    let menu = host.screen_menu()?;
+    let own = menu.slot_count(host)?.checked_sub(INVENTORY_SLOTS)?;
+    let stacks = (0..own).filter_map(|slot| Some((slot, menu.slot(host, slot)??)));
+    Some(stacks.collect())
+}
+
+/// The names of the valuables in the open chest. `None` if no container is open.
+pub fn valuables_left(
+    host: &dyn ClientHost,
+    items: &mut ItemCache,
+    favorites: &FavoritesStore,
+) -> Option<Vec<String>> {
+    let found: Vec<WynnItem> = container_stacks(host)?
+        .into_iter()
+        .filter_map(|(_, stack)| {
+            let name = stack.display_name_plain(host)?;
+            let lore: Vec<String> = stack.lore(host).iter().map(Text::plain).collect();
+            items
+                .get_or_parse(&stack.item().id(host), &name, &lore)
+                .cloned()
+        })
+        .collect();
+    let found: Vec<&WynnItem> = found.iter().collect();
+    Some(chest_has_valuables(&found, favorites))
+}
+
+/// The page the open personal storage shows; `None` until its items have arrived. One without page
+/// buttons has a single page.
+pub fn storage_page(host: &dyn ClientHost) -> Option<u16> {
+    let names: Vec<(usize, String)> = container_stacks(host)?
+        .into_iter()
+        .filter_map(|(slot, stack)| Some((slot, stack.display_name_plain(host)?)))
+        .collect();
+    let names: Vec<(usize, &str)> = names.iter().map(|(at, name)| (*at, &**name)).collect();
+    (!names.is_empty()).then(|| shown_page(&names).unwrap_or(1))
+}
+
+/// Cancels the drop key when the selected hotbar slot is locked or holds a favorite, and says so in
+/// the chat.
 pub fn check_drop_lock(
     host: &mut dyn ClientHost,
     event: &KeyMappingPreEvent<'_>,
     config: &Config,
+    favorites: &FavoritesStore,
+    items: &mut ItemCache,
 ) -> Flow {
     if event.mapping != "key.drop" || !event.pressed {
         return Flow::Continue;
     }
-    let Some(slot) = host
+    let locked = host
         .local_selected_slot()
-        .filter(|&slot| config.is_slot_locked(slot))
-    else {
+        .filter(|&slot| config.is_slot_locked(slot));
+    let reason = if let Some(slot) = locked {
+        format!("Slot {slot} is locked (/wynn lock to unlock)")
+    } else if let Some(name) =
+        tooltips::held_name(host, items).filter(|name| favorites.contains(name))
+    {
+        format!("{name} is a favorite (/wynn fav remove to drop it)")
+    } else {
         return Flow::Continue;
     };
     // Refused only for text over the size or nesting limits, which this never reaches.
-    let _ = host.chat_line(Text::literal(format!(
-        "[Wynntils] Slot {slot} is locked (/wynn lock to unlock)"
-    )));
+    let _ = host.chat_line(Text::literal(format!("[Wynntils] {reason}")));
     Flow::Cancel
 }
 
@@ -407,6 +497,9 @@ fn draw_marks(draw: &mut dyn DrawContext, marks: &SlotMarks) {
             _ => left,
         };
         draw_badge(draw, letter, at, color);
+    }
+    if let Some((ratio, color)) = marks.bar {
+        draw_slot_bar(draw, x as i32, y as i32, ratio, color);
     }
     if marks.locked {
         draw_lock(draw, marks.at);
@@ -560,6 +653,7 @@ mod tests {
             status: None,
             locked: false,
             found: None,
+            bar: None,
         };
         draw_marks(&mut over, &marks);
         [under, over]
@@ -633,15 +727,26 @@ mod tests {
             status: None,
             locked: true,
             found: Some(false),
+            bar: Some((0.5, POUCH_BAR)),
         });
         let mut recorder = Recorder::default();
         search.draw_marks(&mut recorder);
         let colors: Vec<u32> = recorder.fills.iter().map(|&(_, argb)| argb).collect();
-        assert_eq!(colors, [MISMATCH_DIM, LOCK]);
+        assert_eq!(colors, [MISMATCH_DIM, 0xC000_0000, POUCH_BAR, LOCK]);
         assert_eq!(recorder.texts, [("3".to_owned(), [11.0, 21.0])]);
         let mut again = Recorder::default();
         search.draw_marks(&mut again);
         assert!(again.fills.is_empty() && again.texts.is_empty());
+    }
+
+    #[test]
+    fn pouches_and_worn_items_have_a_bar() {
+        let lore = |line: &str| [line.to_owned()];
+        let (ratio, color) = slot_bar("Emerald Pouch [Tier I]", &lore("0² (0e)")).unwrap();
+        assert_eq!((ratio, color), (0.0, POUCH_BAR));
+        let (ratio, _) = slot_bar("Corkus Scroll", &lore("2/4 Charges")).unwrap();
+        assert_eq!(ratio, 0.5);
+        assert_eq!(slot_bar("Warp", &lore("+195% Walk Speed")), None);
     }
 
     #[test]
@@ -932,6 +1037,7 @@ mod tests {
                 status,
                 locked: false,
                 found: None,
+                bar: None,
             };
             let mut recorder = Recorder::default();
             draw_marks(&mut recorder, &marks);

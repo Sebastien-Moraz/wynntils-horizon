@@ -651,6 +651,22 @@ impl ItemGuideScreen {
         Flow::Cancel
     }
 
+    /// Shows the next category, or the previous one.
+    pub fn cycle_category(&mut self, forward: bool) -> Flow {
+        let all = CategoryFilter::ALL;
+        let current = all.iter().position(|&filter| filter == self.category);
+        let step = if forward { 1 } else { all.len() - 1 };
+        self.category = all[(current.unwrap_or(0) + step) % all.len()];
+        self.refilter();
+        Flow::Cancel
+    }
+
+    /// Scrolls the details by wheel notches, wherever the pointer is.
+    pub fn scroll_details(&mut self, delta_y: f64, viewport: [f32; 2]) -> Flow {
+        let [x, y, ..] = detail_rect(viewport);
+        self.mouse_scrolled([x, y], delta_y, viewport)
+    }
+
     pub fn char_typed(&mut self, c: char) -> Flow {
         self.edit(|search| {
             // The box only types once focused.
@@ -990,6 +1006,17 @@ mod tests {
         click(&mut guide, rarity_chips().nth(1).unwrap().1);
         assert!(names(&guide).is_empty());
         assert_eq!(guide.key_pressed("key.keyboard.down", 0), Flow::Cancel);
+    }
+
+    #[test]
+    fn categories_cycle_both_ways() {
+        let mut guide = guide();
+        guide.cycle_category(true);
+        assert_eq!(names(&guide), ["Warp"]);
+        guide.cycle_category(false);
+        assert_eq!(names(&guide).len(), 4);
+        guide.cycle_category(false);
+        assert_eq!(names(&guide), ["Band"]);
     }
 
     #[test]

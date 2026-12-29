@@ -2,7 +2,6 @@
 //! favorites with the valuables protection of reward chests, and a stopwatch.
 //!
 //! Times are milliseconds of a monotonic clock of the caller's choosing.
-#![allow(dead_code)] // Until `lib.rs` and the commands are wired to it.
 
 use std::collections::BTreeSet;
 use std::f32::consts::TAU;
@@ -133,9 +132,10 @@ fn normalize(name: &str) -> String {
 /// Whether drinking `item_name` should be refused because health is at `threshold` or above. A
 /// threshold of zero or less turns the blocker off; unknown health blocks nothing.
 pub fn should_block_health_potion(item_name: &str, state: &WynnState, threshold: f32) -> bool {
-    threshold > 0.0
-        && normalize(item_name).contains("potion of healing")
-        && health_ratio(state).is_some_and(|ratio| ratio >= threshold)
+    let name = normalize(item_name);
+    // A stack of several uses is named `[+N ❤] Potions of Healing [2/3]`.
+    let heals = name.contains("potion of healing") || name.contains("potions of healing");
+    threshold > 0.0 && heals && health_ratio(state).is_some_and(|ratio| ratio >= threshold)
 }
 
 /// The player's favorite items, by normalized name.
@@ -463,6 +463,11 @@ mod tests {
         assert!(block(95, DEFAULT_POTION_THRESHOLD));
         assert!(!block(94, DEFAULT_POTION_THRESHOLD));
         assert!(!block(100, 0.0));
+        assert!(should_block_health_potion(
+            "§c[+75 ❤] §dPotions of Healing §4[2/3]",
+            &with_health(100, 100),
+            DEFAULT_POTION_THRESHOLD
+        ));
         assert!(!should_block_health_potion(
             "Potion of Mana",
             &with_health(100, 100),
