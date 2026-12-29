@@ -199,6 +199,17 @@ impl ContainerSearch {
         Flow::Cancel
     }
 
+    /// The open screen, as of its last frame.
+    pub fn kind(&self) -> ContainerKind {
+        self.kind
+    }
+
+    /// Takes the release of a press that another control beside the panel took.
+    pub fn take_press(&mut self, button: i32) {
+        self.pressed.retain(|&held| held != button);
+        self.pressed.push(button);
+    }
+
     pub fn mouse_released(&mut self, button: i32) -> Flow {
         let held = self.pressed.iter().position(|&held| held == button);
         if let Some(index) = held {

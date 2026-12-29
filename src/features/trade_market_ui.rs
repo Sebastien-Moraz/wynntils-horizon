@@ -5,8 +5,6 @@
 //! (`TradeListing::total_price` and `TradeListing::quantity`); the history keeps unit prices.
 
 #![deny(unsafe_code)]
-// Nothing calls this until `lib.rs` wires it; remove this then.
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -118,12 +116,19 @@ pub struct TradeMarketState {
     items: BTreeMap<String, PriceStats>,
     /// The name, price and amount of the listings counted since the game started.
     seen: HashSet<(String, u64, u32)>,
+    /// Whether the history changed since [`TradeMarketState::take_dirty`].
+    dirty: bool,
 }
 
 impl TradeMarketState {
     /// The saved history; empty if there is none or it can't be read.
     pub fn load() -> Self {
         Self::load_from(&config_store::data_dir().join(FILE_NAME))
+    }
+
+    /// Whether the history changed since the last call, and so is worth saving.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -246,6 +251,7 @@ impl TradeMarketState {
             stats.total = total;
             stats.count = count;
         }
+        self.dirty = true;
         true
     }
 
@@ -260,10 +266,12 @@ impl TradeMarketState {
         Some(listing)
     }
 
+    #[cfg(test)]
     pub fn price_summary(&self, item_name: &str) -> Option<PriceSummary> {
         self.items.get(&clean(item_name)).map(PriceStats::summary)
     }
 
+    #[cfg(test)]
     /// How a listing of `amount` items for `price_emeralds` compares with the history; `None`
     /// with fewer than two listings seen.
     pub fn classify(&self, item_name: &str, price_emeralds: u64, amount: u32) -> Option<Deal> {

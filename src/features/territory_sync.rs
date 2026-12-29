@@ -1,9 +1,6 @@
 //! Fetches who holds each territory from Wynncraft's public API, and keeps the answer on disk
 //! between sessions.
 
-// Nothing calls this until `lib.rs` wires it in; remove this then.
-#![allow(dead_code)]
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};

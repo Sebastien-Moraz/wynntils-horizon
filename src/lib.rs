@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use mod_api::{
     ClientChatReceivedEvent, ClientHost, ClientHttpResponseEvent, ClientTickPostEvent,
     CommandEvent, Flow, GuiLayerDrawEvent, GuiLayerPreEvent, Hooks, InputKeyEvent,
-    ItemIconDrawEvent, ItemTooltipEvent, KeyMappingPreEvent, MinimapMarkersEvent,
+    ItemIconDrawEvent, ItemTooltipEvent, KeyAction, KeyMappingPreEvent, MinimapMarkersEvent,
     RegisterClientCommandsEvent, RegisterHudElementsEvent, RegistrationContext,
     RenderLevelStageEvent, ScreenCharTypedPreEvent, ScreenClosingEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
@@ -22,30 +22,38 @@ use mod_api::{
 };
 
 use crate::core::chat::{ChatFilter, ChatTab, FilterDecision};
-use crate::core::chest_tracker::ChestStats;
-use crate::core::combat::CombatTracker;
 use crate::core::config::Config;
+use crate::core::containers::ContainerKind;
 use crate::core::emeralds::{EmeraldAmount, RateKind, SessionRateTracker, parse_emerald_pouch};
 use crate::core::item_cache::ItemCache;
 use crate::core::lootrun::LootrunPath;
 use crate::core::profiles::{ProfileOverrides, ProfileStore};
 use crate::core::spell_cast::SpellQueue;
 use crate::core::state::WynnState;
-use crate::core::territories::TerritoryIndex;
+use crate::core::styled_text::StyledText;
+use crate::core::tab_list::CharacterClass;
+use crate::core::text_strip::clean;
 use crate::core::waypoints::{Waypoint, WaypointKind, WaypointStore};
 use crate::features::api_sync::ApiSync;
 use crate::features::commands::{self, WynnCommand};
 use crate::features::containers::ContainerSearch;
+use crate::features::hud::HudExtras;
+use crate::features::live_trackers::LiveTrackers;
 use crate::features::overlay_editor::{self, HudEditorScreen};
 use crate::features::styled_text::from_mod_text;
-use crate::features::world_map_screen::{MOD_ID, MapAction, WorldMapScreen};
+use crate::features::territory_sync::TerritorySync;
+use crate::features::trade_market_ui::{self, TradeMarketState};
+use crate::features::world_map_screen::{MAP_KEY, MOD_ID, MapAction, WorldMapScreen};
 use crate::features::{
     chat_filter, config_store, containers, dump, hud, spell_cast, sync, tooltips, world_render,
 };
 
 /// A standing player's eyes above their feet.
 const EYE_HEIGHT: f64 = 1.62;
+const LEFT_BUTTON: i32 = 0;
 const PROFILES_FILE: &str = "profiles.toml";
+/// The time between two counts of the emeralds carried, for the HUD.
+const EMERALD_TICKS: u64 = 20;
 
 /// Which of the mod's screens is on Horizon's mod screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,13 +88,15 @@ struct Shared {
     active_chat_tab: ChatTab,
     profiles: ProfileStore,
     active_profile: Option<String>,
-    chest_stats: ChestStats,
-    combat: CombatTracker,
+    live_trackers: LiveTrackers,
+    /// The class whose profile was last looked for, so that a profile the player picks stays.
+    profile_class: Option<CharacterClass>,
+    trade_market: TradeMarketState,
     emerald_rates: SessionRateTracker,
     /// The emeralds held when last counted, to tell what was gained since.
     emeralds_held: Option<u64>,
     session_start: Instant,
-    territories: TerritoryIndex,
+    territory_sync: TerritorySync,
 }
 
 impl Default for Shared {
@@ -129,15 +139,16 @@ impl Default for Shared {
             active_chat_tab: ChatTab::All,
             profiles: load_profiles(),
             active_profile: None,
-            chest_stats: ChestStats::default(),
-            combat: CombatTracker::default(),
+            live_trackers: LiveTrackers::load(),
+            profile_class: None,
+            trade_market: TradeMarketState::load(),
             emerald_rates: SessionRateTracker::new(
                 SessionRateTracker::DEFAULT_WINDOW,
                 Duration::ZERO,
             ),
             emeralds_held: None,
             session_start: Instant::now(),
-            territories: TerritoryIndex::default(),
+            territory_sync: TerritorySync::load_cached(),
         }
     }
 }
@@ -223,8 +234,68 @@ impl Shared {
         answer
     }
 
-    /// Counts the emeralds carried, records what was gained since the last count and reports.
-    fn emeralds(&mut self, host: &dyn ClientHost) -> Vec<String> {
+    /// The monotonic clock of the live trackers.
+    fn now_ms(&self) -> u64 {
+        self.session_start.elapsed().as_millis() as u64
+    }
+
+    /// Replaces the waypoint of the last death.
+    fn record_death(&mut self, wp: Waypoint) {
+        self.notices.push(format!(
+            "You died: waypoint '{}' set at ({}, {}, {})",
+            wp.name, wp.x, wp.y, wp.z
+        ));
+        self.waypoints.add_custom(wp);
+        self.refresh_waypoints();
+        self.save_config();
+    }
+
+    fn track_chat(&mut self, plain: &str) {
+        let now_ms = self.now_ms();
+        let effect = self.live_trackers.on_chat_line(plain, now_ms);
+        if let Some(wp) = effect.death_waypoint {
+            self.record_death(wp);
+        }
+        if let Some(name) = effect.mythic {
+            self.notices.push(format!("Mythic recorded: {name}"));
+        }
+        if let Some(error) = effect.save_error {
+            self.notices.push(format!("Mythic not saved: {error}"));
+        }
+    }
+
+    fn track_container(&mut self, title: Option<&Text>, kind: ContainerKind) {
+        // Only a chest's title is read, so other screens don't convert theirs every frame.
+        let title = title
+            .filter(|_| matches!(kind, ContainerKind::LootChest | ContainerKind::RewardChest))
+            .map_or_else(StyledText::default, from_mod_text);
+        let now_ms = self.now_ms();
+        let notice = self
+            .live_trackers
+            .on_styled_container_open(&title, kind, now_ms);
+        self.notices.extend(notice);
+    }
+
+    /// Loads the profile named after the class, when the class changes.
+    fn select_class_profile(&mut self) {
+        let class = self.state.character_class();
+        if class.is_none() || class == self.profile_class {
+            return;
+        }
+        self.profile_class = class;
+        let matching = LiveTrackers::matching_profile_for_class(
+            &self.profiles,
+            class,
+            self.active_profile.as_deref(),
+        );
+        if let Some(name) = matching {
+            let answer = self.load_profile(name);
+            self.notices.push(answer);
+        }
+    }
+
+    /// Counts the emeralds carried and records what was gained since the last count.
+    fn count_emeralds(&mut self, host: &dyn ClientHost) -> Option<u64> {
         let now = self.session_start.elapsed();
         let held = host.local_inventory().map(|slots| {
             slots
@@ -249,6 +320,12 @@ impl Shared {
             self.emerald_rates.record(RateKind::Emeralds, gained, now);
             self.emeralds_held = Some(held);
         }
+        held
+    }
+
+    fn emeralds(&mut self, host: &dyn ClientHost) -> Vec<String> {
+        let held = self.count_emeralds(host);
+        let now = self.session_start.elapsed();
         commands::format_emeralds(held.map(EmeraldAmount), &self.emerald_rates, now)
     }
 }
@@ -259,6 +336,48 @@ fn player_position(host: &dyn ClientHost) -> Option<[f64; 3]> {
     host.camera()
         .map(|camera| camera.position)
         .map(|[x, y, z]| [x, y - EYE_HEIGHT, z])
+}
+
+/// Records the hovered listing's price and adds what is known of the item's prices.
+fn add_price_lines(
+    host: &dyn ClientHost,
+    event: &mut ItemTooltipEvent<'_>,
+    market: &mut TradeMarketState,
+) {
+    let Some(name) = event.stack.display_name_plain(host) else {
+        return;
+    };
+    let lore: Vec<String> = event.stack.lore(host).iter().map(Text::plain).collect();
+    let listing = market.observe_item(&name, &lore);
+    if market.take_dirty() {
+        // Losing the history only costs statistics, and a tooltip has no one to tell.
+        let _ = market.save();
+    }
+    let lines = match listing {
+        Some(listing) => market.tooltip_price_lines(
+            &listing.item_name,
+            // The player's own trades aren't offers to compare.
+            listing.side.is_none().then_some(listing.total_price),
+            u32::try_from(listing.quantity).unwrap_or(u32::MAX),
+        ),
+        None => market.tooltip_price_lines(&clean(&name), None, event.stack.count()),
+    };
+    event.lines.extend(
+        lines
+            .into_iter()
+            .map(|(line, color)| (Text::literal(line), color)),
+    );
+}
+
+fn chat_tab_label(tab: ChatTab) -> &'static str {
+    match tab {
+        ChatTab::All => "all",
+        ChatTab::Guild => "guild",
+        ChatTab::Party => "party",
+        ChatTab::Whispers => "whispers",
+        ChatTab::LootCombat => "loot",
+        ChatTab::System => "system",
+    }
 }
 
 fn load_profiles() -> ProfileStore {
@@ -293,6 +412,20 @@ impl Hooks for WynntilsMod {
         sync::sync(host, &mut shared.state, shared.ticks);
         if shared.state.on_wynncraft() {
             shared.api_sync.ensure_loaded(host);
+            shared.territory_sync.ensure_loaded(host);
+            let now_ms = shared.now_ms();
+            let death = shared.live_trackers.on_tick_vitals(
+                shared.state.health(),
+                player_position(host),
+                now_ms,
+            );
+            if let Some(wp) = death {
+                shared.record_death(wp);
+            }
+            shared.select_class_profile();
+            if shared.ticks.is_multiple_of(EMERALD_TICKS) {
+                shared.count_emeralds(host);
+            }
             spell_cast::tick(host, &mut shared.spell_queue);
         } else if !shared.spell_queue.is_empty() {
             shared.spell_queue.clear();
@@ -321,6 +454,8 @@ impl Hooks for WynntilsMod {
             return Flow::Continue;
         }
         if shared.state.on_wynncraft() {
+            // Before the filter, which hides lines of other tabs.
+            shared.track_chat(&plain);
             let tab = shared.active_chat_tab;
             let result = chat_filter::process_styled(event.message, &mut shared.chat_filter, tab);
             match result.decision {
@@ -348,8 +483,14 @@ impl Hooks for WynntilsMod {
         host: &mut dyn ClientHost,
         event: &mut ClientHttpResponseEvent<'_>,
     ) {
-        let notice = self.shared().api_sync.handle_response(event);
-        if let Some(msg) = notice {
+        let notices = {
+            let mut shared = self.shared();
+            [
+                shared.api_sync.handle_response(event),
+                shared.territory_sync.handle_response(event),
+            ]
+        };
+        for msg in notices.into_iter().flatten() {
             let _ = host.chat_line(Text::literal(format!("[Wynntils] {msg}")));
         }
     }
@@ -386,15 +527,62 @@ impl Hooks for WynntilsMod {
         if shared.screen_of(host) == ActiveModScreen::HudEditor {
             return;
         }
-        if let Some(view) = shared.state.hud() {
-            hud::draw_with_layout(event.draw, &view, shared.hud_editor.layout());
+        let Some(view) = shared.state.hud() else {
+            return;
+        };
+        let layout = shared.hud_editor.layout();
+        // The demo, outside of Wynncraft, has no live data.
+        if !shared.state.on_wynncraft() {
+            hud::draw_with_layout_extras(event.draw, &view, layout, &HudExtras::default());
+            return;
         }
+        let territory = player_position(host).and_then(|[x, _, z]| {
+            let (x, z) = (x.floor() as i32, z.floor() as i32);
+            shared.territory_sync.index.find_at(x, z)
+        });
+        let guild = territory.map(|territory| {
+            if territory.guild_name.is_empty() {
+                "Unclaimed".to_owned()
+            } else {
+                format!("{} [{}]", territory.guild_name, territory.guild_prefix)
+            }
+        });
+        let held = shared
+            .emeralds_held
+            .map(|held| EmeraldAmount(held).compact());
+        let per_hour = held.as_ref().map(|_| {
+            let now = shared.session_start.elapsed();
+            let rate = shared.emerald_rates.per_hour(RateKind::Emeralds, now);
+            EmeraldAmount(rate as u64).compact()
+        });
+        let now_ms = shared.now_ms();
+        let trackers = &shared.live_trackers;
+        let per_second = |value: f64| Some(value as u64).filter(|&value| value > 0);
+        let total_chests = Some(trackers.chests.total_chests()).filter(|&total| total > 0);
+        let extras = HudExtras {
+            territory: territory.map(|territory| territory.name.as_str()),
+            territory_guild: guild.as_deref(),
+            emeralds_compact: held.as_deref(),
+            emeralds_per_hour: per_hour.as_deref(),
+            dps: per_second(trackers.combat.dps(now_ms)),
+            hps: per_second(trackers.combat.hps(now_ms)),
+            chest_dry_streak: total_chests.map(|_| trackers.chests.dry_streak()),
+            total_chests,
+            active_chat_tab: Some(chat_tab_label(shared.active_chat_tab)),
+        };
+        hud::draw_with_layout_extras(event.draw, &view, layout, &extras);
     }
 
     fn item_tooltip(&self, host: &dyn ClientHost, event: &mut ItemTooltipEvent<'_>) {
         let shared = &mut *self.shared();
-        if shared.state.on_wynncraft() && shared.config.tooltip_rolls {
+        if !shared.state.on_wynncraft() {
+            return;
+        }
+        if shared.config.tooltip_rolls {
             tooltips::enrich(host, event, &shared.api_sync.db, &mut shared.items);
+        }
+        if shared.search.kind() == ContainerKind::TradeMarket {
+            add_price_lines(host, event, &mut shared.trade_market);
         }
     }
 
@@ -413,7 +601,11 @@ impl Hooks for WynntilsMod {
     }
 
     fn screen_render_pre(&self, _: &dyn ClientHost, event: &mut ScreenRenderPreEvent<'_>) -> Flow {
-        self.shared().search.begin_frame(event.screen);
+        let shared = &mut *self.shared();
+        shared.search.begin_frame(event.screen);
+        if shared.state.on_wynncraft() {
+            shared.track_container(event.screen.title, shared.search.kind());
+        }
         Flow::Continue
     }
 
@@ -427,6 +619,9 @@ impl Hooks for WynntilsMod {
         // Here and not in Post, so that tooltips and the carried stack stay above the bar.
         if shared.state.on_wynncraft() {
             shared.search.draw_bar(event.draw, event.screen);
+            if shared.search.kind() == ContainerKind::TradeMarket {
+                trade_market_ui::draw_quick_filters(event.draw, event.screen);
+            }
         }
     }
 
@@ -450,7 +645,7 @@ impl Hooks for WynntilsMod {
                     player_position(host),
                     host.local_rotation().map(|[yaw, _]| yaw),
                     &shared.active_waypoints,
-                    &shared.territories,
+                    &shared.territory_sync.index,
                 );
             }
         }
@@ -481,6 +676,16 @@ impl Hooks for WynntilsMod {
             ActiveModScreen::None => {}
         }
         if shared.state.on_wynncraft() {
+            if shared.search.kind() == ContainerKind::TradeMarket
+                && let Some(query) = trade_market_ui::click_quick_filter(mouse, event.screen)
+            {
+                if event.button == LEFT_BUTTON {
+                    shared.search.input.set_text(query);
+                }
+                // Any button: outside the panel, a click drops the carried stack.
+                shared.search.take_press(event.button);
+                return Flow::Cancel;
+            }
             return shared.search.mouse_pressed(mouse, event.button);
         }
         Flow::Continue
@@ -548,7 +753,13 @@ impl Hooks for WynntilsMod {
             }
             ActiveModScreen::WorldMap => {
                 let player = player_position(host);
-                return shared.world_map.key_pressed(event.key, player);
+                return shared.world_map.key_pressed_with_data(
+                    event.key,
+                    event.modifiers,
+                    player,
+                    &shared.active_waypoints,
+                    &shared.territory_sync.index,
+                );
             }
             ActiveModScreen::None => {}
         }
@@ -561,10 +772,13 @@ impl Hooks for WynntilsMod {
 
     fn screen_char_typed_pre(
         &self,
-        _: &dyn ClientHost,
+        host: &dyn ClientHost,
         event: &mut ScreenCharTypedPreEvent<'_>,
     ) -> Flow {
         let mut shared = self.shared();
+        if shared.screen_of(host) == ActiveModScreen::WorldMap {
+            return shared.world_map.char_typed(event.c);
+        }
         if shared.state.on_wynncraft() {
             return shared.search.char_typed(event.screen, event.c);
         }
@@ -574,6 +788,7 @@ impl Hooks for WynntilsMod {
     fn screen_closing(&self, _: &dyn ClientHost, _: &mut ScreenClosingEvent<'_>) {
         let mut shared = self.shared();
         shared.search.screen_closed();
+        shared.track_container(None, ContainerKind::NonContainer);
         // Not gated on `mod_screen`, which may no longer name the screen being replaced.
         if shared.active_screen == ActiveModScreen::HudEditor && shared.hud_editor.take_dirty() {
             let _ = overlay_editor::save_layout(shared.hud_editor.layout());
@@ -599,6 +814,16 @@ impl Hooks for WynntilsMod {
             let class = shared.state.character_class();
             let enabled = shared.config.spell_macros_enabled;
             spell_cast::on_key(host, event, &mut shared.spell_queue, class, enabled);
+            if event.action == KeyAction::Press
+                && event.modifiers == 0
+                && event.layout_key.unwrap_or(event.key) == MAP_KEY
+                && host.playing()
+                && host.current_screen().is_none()
+                && host.mod_screen().is_none()
+            {
+                shared.world_map.open_at(player_position(host));
+                shared.pending_screen = ActiveModScreen::WorldMap;
+            }
         }
     }
 
@@ -776,16 +1001,23 @@ impl Hooks for WynntilsMod {
             }
             WynnCommand::ProfileSave(name) => vec![self.shared().save_profile(name)],
             WynnCommand::ProfileLoad(name) => vec![self.shared().load_profile(name)],
-            WynnCommand::Chests => commands::format_chests(&self.shared().chest_stats),
+            WynnCommand::Chests => commands::format_chests(&self.shared().live_trackers.chests),
             WynnCommand::Dps => {
                 let shared = self.shared();
-                let now_ms = shared.session_start.elapsed().as_millis() as u64;
-                commands::format_dps(&shared.combat, now_ms)
+                commands::format_dps(&shared.live_trackers.combat, shared.now_ms())
             }
             WynnCommand::Emeralds => self.shared().emeralds(host),
             WynnCommand::Territory => {
-                commands::format_territory(&self.shared().territories, Some(invocation.position))
+                let shared = self.shared();
+                commands::format_territory(&shared.territory_sync.index, Some(invocation.position))
             }
+            WynnCommand::TerritoryRefresh => {
+                match self.shared().territory_sync.request_refresh(host) {
+                    Ok(()) => vec!["Fetching Wynncraft territories...".to_owned()],
+                    Err(err) => vec![format!("Territory refresh failed: {err}")],
+                }
+            }
+            WynnCommand::TradeMarket => self.shared().trade_market.format_summary_lines(),
             other => {
                 let mut shared = self.shared();
                 let should_save = matches!(other, WynnCommand::ToggleHud);

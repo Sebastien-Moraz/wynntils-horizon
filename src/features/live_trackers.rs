@@ -3,9 +3,6 @@
 //!
 //! Every `now_ms` is from one monotonic origin, as [`CombatTracker`] requires.
 
-// Nothing calls this module until `lib.rs` wires it in.
-#![allow(dead_code)]
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -143,6 +140,7 @@ impl LiveTrackers {
         write_replacing(&self.chests_path, &self.chests.to_toml())
     }
 
+    #[cfg(test)]
     /// Counts a loot or lootrun reward chest once per opening, and saves. Call it while a
     /// container is open, and with any other kind when it closes.
     ///

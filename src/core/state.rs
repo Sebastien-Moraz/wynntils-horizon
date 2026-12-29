@@ -187,6 +187,12 @@ impl WynnState {
         self.refresh_hud();
     }
 
+    /// The current and maximum health, as last shown by the action bar.
+    pub fn health(&self) -> Option<(u32, u32)> {
+        let health = self.session.health?;
+        Some((health.current, health.max))
+    }
+
     pub fn character_class(&self) -> Option<CharacterClass> {
         self.session.character.as_ref().and_then(|c| c.class)
     }

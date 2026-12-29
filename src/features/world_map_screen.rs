@@ -14,8 +14,7 @@ use crate::core::waypoints::{Waypoint, WaypointKind, builtin_pois};
 use crate::core::world_map::{MapCamera, MapInput, MapLayer, PoiFilter, Viewport};
 
 pub const MOD_ID: &str = "wynntils_horizon";
-/// The key meant to open the map.
-#[allow(dead_code)] // For the key binding, which is not wired yet.
+/// The key that opens the map.
 pub const MAP_KEY: &str = "key.keyboard.m";
 
 /// GLFW's modifier bits.
@@ -465,7 +464,6 @@ impl WorldMapScreen {
     }
 
     /// Types into the search box if it is focused; `/` focuses it.
-    #[allow(dead_code)] // Only tests call it until the hook passes characters on.
     pub fn char_typed(&mut self, c: char) -> Flow {
         if self.swallow_char.replace(false) {
             return Flow::Cancel;
@@ -548,17 +546,19 @@ impl WorldMapScreen {
         Flow::Cancel
     }
 
+    /// [`key_pressed_with_data`](Self::key_pressed_with_data) without modifiers or places.
+    ///
     /// `key` is the game's name of the key, such as `key.keyboard.c`. Escape first clears the
     /// search; without one it is left to the game, which closes the screen.
     ///
     /// Without the modifiers, `F` alone focuses the search as Ctrl+F does. Enter searches what
     /// was last drawn.
-    pub fn key_pressed(&mut self, key: &str, player_pos: Option<[f64; 3]>) -> Flow {
+    #[cfg(test)]
+    fn key_pressed(&mut self, key: &str, player_pos: Option<[f64; 3]>) -> Flow {
         self.handle_key(key, None, player_pos, None)
     }
 
-    /// [`key_pressed`](Self::key_pressed), knowing GLFW's `modifiers` and what Enter can jump to.
-    #[allow(dead_code)] // Only tests call it until the hook passes these on.
+    /// The same, knowing GLFW's `modifiers` and what Enter can jump to.
     pub fn key_pressed_with_data(
         &mut self,
         key: &str,

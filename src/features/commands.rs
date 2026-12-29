@@ -42,6 +42,8 @@ pub enum WynnCommand {
     Dps,
     Emeralds,
     Territory,
+    TerritoryRefresh,
+    TradeMarket,
 }
 
 const LITERAL_USAGES: &[&str] = &[
@@ -73,6 +75,8 @@ const LITERAL_USAGES: &[&str] = &[
     "wynn dps",
     "wynn emeralds",
     "wynn territory",
+    "wynn territory refresh",
+    "wynn tm",
 ];
 
 pub fn register(commands: &mut Vec<Command>) {
@@ -124,6 +128,8 @@ impl WynnCommand {
             ["wynn", "dps"] => Some(Self::Dps),
             ["wynn", "emeralds"] => Some(Self::Emeralds),
             ["wynn", "territory"] => Some(Self::Territory),
+            ["wynn", "territory", "refresh"] => Some(Self::TerritoryRefresh),
+            ["wynn", "tm"] => Some(Self::TradeMarket),
             _ => None,
         }
     }
@@ -369,6 +375,8 @@ mod tests {
             ("wynn dps", WynnCommand::Dps),
             ("wynn emeralds", WynnCommand::Emeralds),
             ("wynn territory", WynnCommand::Territory),
+            ("wynn territory refresh", WynnCommand::TerritoryRefresh),
+            ("wynn tm", WynnCommand::TradeMarket),
         ] {
             assert_eq!(parse(line, None), Some(command), "{line}");
         }
